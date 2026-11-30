@@ -504,6 +504,7 @@ defmodule PostHog.FeatureFlags.LocalEvaluator do
         {match, cache} =
           condition_match(
             condition,
+            condition_aggregation(condition, aggregation),
             flag,
             effective_properties,
             effective_bucketing,
@@ -621,14 +622,17 @@ defmodule PostHog.FeatureFlags.LocalEvaluator do
   defp reason_rank(:unresolved_dependency), do: 2
   defp reason_rank(:missing_context), do: 3
 
+  # A condition's own aggregation_group_type_index, even an explicit nil (person), overrides the
+  # flag-level aggregation.
+  defp condition_aggregation(condition, aggregation) do
+    if has_key?(condition, "aggregation_group_type_index"),
+      do: value(condition, "aggregation_group_type_index"),
+      else: aggregation
+  end
+
   defp condition_target(condition, aggregation, properties, bucketing, flag, definitions, context)
        when is_map(condition) do
-    condition_aggregation =
-      if has_key?(condition, "aggregation_group_type_index") do
-        value(condition, "aggregation_group_type_index")
-      else
-        aggregation
-      end
+    condition_aggregation = condition_aggregation(condition, aggregation)
 
     cond do
       # The flag's group has no usable key, so a condition on it is skipped.
@@ -673,12 +677,28 @@ defmodule PostHog.FeatureFlags.LocalEvaluator do
        ),
        do: {:inconclusive, :unsupported_definition}
 
-  defp condition_match(condition, flag, properties, bucketing, definitions, context, cache) do
+  defp condition_match(
+         condition,
+         condition_aggregation,
+         flag,
+         properties,
+         bucketing,
+         definitions,
+         context,
+         cache
+       ) do
     property_filters = value(condition, "properties") || []
 
     if is_list(property_filters) do
       {property_result, cache} =
-        match_all_properties(property_filters, properties, definitions, context, cache)
+        match_all_properties(
+          property_filters,
+          is_nil(condition_aggregation),
+          properties,
+          definitions,
+          context,
+          cache
+        )
 
       case property_result do
         :match -> rollout_match(condition, flag, bucketing, cache)
@@ -715,9 +735,23 @@ defmodule PostHog.FeatureFlags.LocalEvaluator do
 
   # Filters in a condition have no defined order, so a filter that can't be checked does not
   # stop the loop: a later filter can still rule the condition out or carry a higher reason.
-  defp match_all_properties(properties, property_values, definitions, context, cache) do
+  defp match_all_properties(
+         properties,
+         person_condition?,
+         property_values,
+         definitions,
+         context,
+         cache
+       ) do
     Enum.reduce_while(properties, {:match, cache}, fn property, {aggregate, cache} ->
-      case match_condition_property(property, property_values, definitions, context, cache) do
+      case match_condition_property(
+             property,
+             person_condition?,
+             property_values,
+             definitions,
+             context,
+             cache
+           ) do
         {:no_match, cache} ->
           {:halt, {:no_match, cache}}
 
@@ -737,11 +771,29 @@ defmodule PostHog.FeatureFlags.LocalEvaluator do
     end)
   end
 
-  defp match_condition_property(property, property_values, definitions, context, cache) do
-    match_typed_property(property, property_values, definitions, context, cache)
+  defp match_condition_property(
+         property,
+         person_condition?,
+         property_values,
+         definitions,
+         context,
+         cache
+       ) do
+    if person_condition? and index_less_group_filter?(property) do
+      # The flags service reads no properties for this filter, so its result can differ from any
+      # local read. Checked before known absence, so a listing can't resolve it either.
+      {{:inconclusive, :unsupported_definition}, cache}
+    else
+      match_typed_property(property, property_values, definitions, context, cache)
+    end
   catch
     kind, reason -> {:error, kind, reason, __STACKTRACE__}
   end
+
+  defp index_less_group_filter?(property) when is_map(property),
+    do: value(property, "type") == "group" and is_nil(value(property, "group_type_index"))
+
+  defp index_less_group_filter?(_property), do: false
 
   defp merge_uncertain(:match, uncertain), do: uncertain
 

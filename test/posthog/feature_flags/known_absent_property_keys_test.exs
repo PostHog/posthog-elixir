@@ -274,6 +274,85 @@ defmodule PostHog.FeatureFlags.KnownAbsentPropertyKeysTest do
              ) == {:ok, false}
     end
 
+    # A person flag that omits the condition aggregation, and a group flag whose condition sets it
+    # to nil.
+    for {name, flag_filters, condition_aggregation} <- [
+          {"omitted", %{}, %{}},
+          {"explicit nil", %{"aggregation_group_type_index" => 0},
+           %{"aggregation_group_type_index" => nil}}
+        ],
+        {operator, value} <- [{"exact", "enterprise"}, {"is_not_set", nil}] do
+      @flag_filters flag_filters
+      @condition_aggregation condition_aggregation
+      @operator operator
+      @value value
+      test "an index-less group filter in a person condition (#{name}) is unsupported for #{operator}" do
+        tier = %{"key" => "tier", "type" => "group", "operator" => @operator}
+        tier = if @value, do: Map.put(tier, "value", @value), else: tier
+
+        condition =
+          Map.merge(
+            %{"properties" => [tier], "rollout_percentage" => 100},
+            @condition_aggregation
+          )
+
+        legacy = %{
+          flag("legacy", [], @flag_filters)
+          | "filters" => Map.put(@flag_filters, "groups", [condition])
+        }
+
+        definitions = snapshot([legacy])
+        groups = %{organization: "acme"}
+
+        assert local(
+                 definitions,
+                 %{
+                   groups: groups,
+                   person_properties: %{tier: "enterprise"},
+                   group_properties: %{organization: %{tier: "enterprise"}}
+                 },
+                 "legacy"
+               ) == {:unresolved, :unsupported_definition}
+
+        assert local(
+                 definitions,
+                 %{
+                   groups: groups,
+                   person_property_keys_known_absent: ["tier"],
+                   group_property_keys_known_absent: %{"organization" => ["tier"]}
+                 },
+                 "legacy"
+               ) == {:unresolved, :unsupported_definition}
+      end
+    end
+
+    test "an index-less group filter in a group condition reads the condition's group type" do
+      tier = %{"key" => "tier", "type" => "group", "operator" => "exact", "value" => "enterprise"}
+      group_flag = flag("group-flag", [tier], %{"aggregation_group_type_index" => 0})
+
+      mixed = %{
+        flag("mixed", [])
+        | "filters" => %{
+            "groups" => [
+              %{
+                "properties" => [tier],
+                "rollout_percentage" => 100,
+                "aggregation_group_type_index" => 0
+              }
+            ]
+          }
+      }
+
+      context = %{
+        groups: %{organization: "acme"},
+        person_properties: %{tier: "free"},
+        group_properties: %{organization: %{tier: "enterprise"}}
+      }
+
+      assert local(snapshot([group_flag]), context, "group-flag") == {:ok, true}
+      assert local(snapshot([mixed]), context, "mixed") == {:ok, true}
+    end
+
     for {operator, value} <- [
           {"icontains_multi", ["pro"]},
           {"not_icontains_multi", ["pro"]},
