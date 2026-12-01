@@ -2,7 +2,7 @@
   "distinct_id": "exception-user",
   "event": "$exception",
   "properties": {
-    "$current_url": "https://app.example.test/checkout?page=2",
+    "$current_url": "https://app.example.test/checkout",
     "$exception_list": [
       {
         "mechanism": {

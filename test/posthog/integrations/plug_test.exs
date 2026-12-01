@@ -3,6 +3,8 @@ defmodule PostHog.Integrations.PlugTest do
   # https://github.com/erlang/otp/issues/9997 is fixed
   use PostHog.Case, async: false
 
+  require Logger
+
   @supervisor_name __MODULE__
   @moduletag capture_log: true, config: [capture_level: :error, supervisor_name: @supervisor_name]
 
@@ -43,7 +45,7 @@ defmodule PostHog.Integrations.PlugTest do
     assert PostHog.Integrations.Plug.call(conn, nil)
 
     assert PostHog.Context.get(:all) == %{
-             "$current_url": "https://posthog.com/foo?bar=10",
+             "$current_url": "https://posthog.com/foo",
              "$host": "posthog.com",
              "$ip": "127.0.0.1",
              "$pathname": "/foo",
@@ -81,7 +83,7 @@ defmodule PostHog.Integrations.PlugTest do
         end)
 
       assert PostHog.Integrations.Plug.conn_to_context(conn) == %{
-               "$current_url": "https://posthog.com/foo?bar=10",
+               "$current_url": "https://posthog.com/foo",
                "$host": "posthog.com",
                "$ip": "127.0.0.1",
                "$pathname": "/foo",
@@ -90,6 +92,26 @@ defmodule PostHog.Integrations.PlugTest do
                distinct_id: "user-123",
                "$session_id": "session-123"
              }
+    end
+
+    test "leaves the query string out of $current_url but keeps an encoded ? in the path" do
+      conn = Plug.Test.conn(:get, "https://posthog.com/files/a%3Fb?token=secret")
+
+      assert PostHog.Integrations.Plug.conn_to_context(conn)[:"$current_url"] ==
+               "https://posthog.com/files/a%3Fb"
+    end
+
+    test "omits $current_url for an OPTIONS * request instead of raising" do
+      # Bandit and Cowboy pass `OPTIONS * HTTP/1.1` to plugs with request_path "*"
+      conn =
+        :options
+        |> Plug.Test.conn("https://posthog.com/")
+        |> Map.merge(%{request_path: "*", path_info: ["*"]})
+
+      context = PostHog.Integrations.Plug.conn_to_context(conn)
+
+      refute Map.has_key?(context, :"$current_url")
+      assert context[:"$pathname"] == "*"
     end
 
     test "omits missing tracing headers and user agent" do
@@ -178,6 +200,20 @@ defmodule PostHog.Integrations.PlugTest do
                "$user_agent": "Explicit Agent"
              }
            } = event
+  end
+
+  test "the logger handler leaves out $current_url for an OPTIONS * request", %{handler_ref: ref} do
+    conn =
+      :options
+      |> Plug.Test.conn("http://localhost/")
+      |> Map.merge(%{request_path: "*", path_info: ["*"]})
+
+    Logger.error("OPTIONS * failed", conn: conn)
+    LoggerHandlerKit.Assert.assert_logged(ref)
+
+    assert [event] = all_captured(@supervisor_name)
+    refute Map.has_key?(event.properties, :"$current_url")
+    assert event.properties[:"$pathname"] == "*"
   end
 
   setup do
