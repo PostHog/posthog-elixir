@@ -1281,7 +1281,7 @@ defmodule PostHog.EmailsTest do
       assert nothing_sent?(fake)
     end
 
-    test "a template send takes empty lists as left out", %{name: name, fake: fake} do
+    test "a template send takes empty lists and maps as left out", %{name: name, fake: fake} do
       assert {:ok, _} =
                Emails.send(name,
                  to: "user@example.com",
@@ -1289,11 +1289,17 @@ defmodule PostHog.EmailsTest do
                  reply_to: [],
                  cc: [],
                  bcc: [],
-                 attachments: []
+                 attachments: [],
+                 headers: %{},
+                 tags: %{}
                )
 
       assert [{_id, email}] = FakePostHog.messages(fake)
-      refute Enum.any?(["reply_to", "cc", "bcc", "attachments"], &Map.has_key?(email, &1))
+
+      refute Enum.any?(
+               ["reply_to", "cc", "bcc", "attachments", "headers", "tags"],
+               &Map.has_key?(email, &1)
+             )
     end
 
     test "retries an unavailable send with files, and the email goes out once", %{

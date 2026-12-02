@@ -203,7 +203,9 @@ defmodule PostHog.Emails do
   A send with `:headers` or `:tags` can also return:
 
   - `invalid_header` or `invalid_tag`: PostHog doesn't take a header or tag the send
-    names. The error's message names it.
+    names. The error's message names it when one header or tag is the problem. When PostHog
+    refuses the whole map, such as more than 8 headers or two header names that differ only in
+    case, the message names none.
   - `sandbox_fields_unsupported`: the send came from PostHog's test sender, which takes neither.
   - `field_not_accepted`: the project can't send headers or tags yet.
 
