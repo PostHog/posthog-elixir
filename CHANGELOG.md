@@ -1,5 +1,11 @@
 # posthog
 
+## 2.26.0 — 2026-12-02
+
+### Minor changes
+
+- [12299d8](https://github.com/posthog/posthog-elixir/commit/12299d884f26e56a3300e36da7dd4d328ca5c4e8) `PostHog.Emails.send/2` takes `:headers` and `:tags` on a send with `:template_key`. Headers go on the email itself, and tags come back as `$email_tags` on the email's events. — Thanks @mayteio for your first contribution 🎉!
+
 ## 2.25.1 — 2026-12-02
 
 ### Patch changes
