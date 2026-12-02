@@ -326,6 +326,46 @@ defmodule PostHog.FeatureFlags.KnownAbsentPropertyKeysTest do
       end
     end
 
+    test "an index-less group filter in a person condition is an unsupported definition" do
+      tier = %{"key" => "tier", "type" => "group", "operator" => "exact", "value" => "enterprise"}
+
+      device = Map.put(flag("device", [tier]), "bucketing_identifier", "device_id")
+
+      dependency = %{
+        "type" => "flag",
+        "key" => "continuity",
+        "operator" => "flag_evaluates_to",
+        "value" => true,
+        "dependency_chain" => ["continuity"]
+      }
+
+      dependency_first = %{
+        flag("dependency-first", [])
+        | "filters" => %{
+            "groups" => [
+              %{"properties" => [dependency], "rollout_percentage" => 100},
+              %{"properties" => [tier], "rollout_percentage" => 100}
+            ]
+          }
+      }
+
+      continuity = Map.put(flag("continuity", []), "ensure_experience_continuity", true)
+      group_flag = flag("group-flag", [tier], %{"aggregation_group_type_index" => 0})
+      definitions = snapshot([device, dependency_first, continuity, group_flag])
+
+      assert LocalEvaluator.definition_reasons(definitions) == %{
+               "device" => :unsupported_definition,
+               "dependency-first" => :unsupported_definition,
+               "continuity" => :experience_continuity
+             }
+
+      context = %{person_properties: %{tier: "enterprise"}}
+      assert local(definitions, context, "device") == {:unresolved, :unsupported_definition}
+
+      assert local(definitions, context, "dependency-first") ==
+               {:unresolved, :unsupported_definition}
+    end
+
     test "an index-less group filter in a group condition reads the condition's group type" do
       tier = %{"key" => "tier", "type" => "group", "operator" => "exact", "value" => "enterprise"}
       group_flag = flag("group-flag", [tier], %{"aggregation_group_type_index" => 0})

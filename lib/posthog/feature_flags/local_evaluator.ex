@@ -120,7 +120,7 @@ defmodule PostHog.FeatureFlags.LocalEvaluator do
       not is_list(conditions) ->
         :unsupported_definition
 
-      Enum.any?(conditions, &unsupported_condition?(&1, definitions, now)) ->
+      Enum.any?(conditions, &unsupported_condition?(&1, aggregation, definitions, now)) ->
         :unsupported_definition
 
       true ->
@@ -128,17 +128,19 @@ defmodule PostHog.FeatureFlags.LocalEvaluator do
     end
   end
 
-  defp unsupported_condition?(condition, definitions, now) when is_map(condition) do
+  defp unsupported_condition?(condition, aggregation, definitions, now) when is_map(condition) do
     properties = value(condition, "properties") || []
     rollout = value(condition, "rollout_percentage")
+    person_condition? = is_nil(condition_aggregation(condition, aggregation))
 
     not is_list(properties) or not (is_nil(rollout) or is_number(rollout)) or
       Enum.any?(properties, fn property ->
-        property |> unsupported_property?(definitions, false, MapSet.new(), now) |> elem(0)
+        (person_condition? and index_less_group_filter?(property)) or
+          property |> unsupported_property?(definitions, false, MapSet.new(), now) |> elem(0)
       end)
   end
 
-  defp unsupported_condition?(_condition, _definitions, _now), do: true
+  defp unsupported_condition?(_condition, _aggregation, _definitions, _now), do: true
 
   # Returns the cohorts visited so far with the result. A cohort seen before needs no second
   # check: it was supported, or the check already stopped at the first unsupported filter.
