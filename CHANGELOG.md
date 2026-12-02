@@ -1,5 +1,11 @@
 # posthog
 
+## 2.25.0 — 2026-12-02
+
+### Minor changes
+
+- [b2d0085](https://github.com/posthog/posthog-elixir/commit/b2d0085e211ef96b0a01bb516b729faa0c742abe) A send with `:template_key` takes a `:category`: the key of one of the project's message categories, such as `"newsletter"`. A marketing category skips recipients who opted out, fills `{{ unsubscribe_url }}` and adds List-Unsubscribe headers. — Thanks @Silthus!
+
 ## 2.24.0 — 2026-11-26
 
 ### Minor changes
