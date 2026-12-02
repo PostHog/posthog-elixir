@@ -864,7 +864,14 @@ defmodule PostHog.EmailsTest do
       template_send = [to: "user@example.com", template_id: @template_id]
 
       for send <- [code_send, with_file, template_send],
-          category <- ["newsletter", "transactional", "", false, :newsletter, %{key: "newsletter"}] do
+          category <- [
+            "newsletter",
+            "transactional",
+            "",
+            false,
+            :newsletter,
+            %{key: "newsletter"}
+          ] do
         assert {:error,
                 %Error{code: "invalid_form", field: "category", name: :validation_error} = error} =
                  Emails.send(name, send ++ [category: category])
