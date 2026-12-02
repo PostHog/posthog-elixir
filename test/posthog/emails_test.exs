@@ -829,6 +829,16 @@ defmodule PostHog.EmailsTest do
         refute error.fix =~ ~r/remove/i
       end
 
+      for send <- [code_send, template_send] do
+        options = send |> Map.new() |> Map.put("category", "newsletter")
+
+        assert {:error, %Error{code: "invalid_form", field: "category"} = error} =
+                 Emails.send(name, options)
+
+        assert error.fix =~ "PostHog workflow"
+        refute error.fix =~ ~r/remove/i
+      end
+
       for route <- [:uploads, :storage, :send],
           do: assert(FakePostHog.received(fake, route) == [])
 

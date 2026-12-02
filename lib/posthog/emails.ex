@@ -651,7 +651,8 @@ defmodule PostHog.Emails do
     end
   end
 
-  defp refuse_category(%{category: _}) do
+  defp refuse_category(options)
+       when is_map_key(options, :category) or is_map_key(options, "category") do
     {:error,
      Error.new(
        "invalid_form",
