@@ -554,7 +554,9 @@ defmodule PostHog.EmailsTest do
           subject: "Hi",
           tracking: false,
           sensitive: true,
-          category: "newsletter"
+          category: "newsletter",
+          headers: quote(do: %{"X-Entity-Ref-ID" => "order-1234"}),
+          tags: quote(do: %{"plan" => "pro"})
         ] do
       test "refuses the code form field #{field}", %{name: name} do
         field_name = Atom.to_string(unquote(field))
@@ -729,6 +731,47 @@ defmodule PostHog.EmailsTest do
       assert %{"tracking" => true, "capture_engagement" => false} = sent_body()
     end
 
+    test "sends headers and tags as given", %{name: name} do
+      expect_reply(accepted())
+
+      assert {:ok, _} =
+               Emails.send(name,
+                 to: "user@example.com",
+                 template_key: "order-shipped",
+                 subject: "Your order shipped",
+                 text: "On its way",
+                 headers: %{"X-Entity-Ref-ID" => "order-1234"},
+                 tags: %{"plan" => "pro", "flow" => "order-shipped"}
+               )
+
+      assert sent_body() == %{
+               "to" => "user@example.com",
+               "template_key" => "order-shipped",
+               "subject" => "Your order shipped",
+               "text" => "On its way",
+               "headers" => %{"X-Entity-Ref-ID" => "order-1234"},
+               "tags" => %{"plan" => "pro", "flow" => "order-shipped"}
+             }
+    end
+
+    test "leaves out empty or unset headers and tags", %{name: name} do
+      expect_reply(accepted())
+
+      assert {:ok, _} =
+               Emails.send(name,
+                 to: "user@example.com",
+                 template_key: "receipt",
+                 subject: "Your receipt",
+                 text: "Thanks",
+                 headers: %{},
+                 tags: nil
+               )
+
+      body = sent_body()
+      refute Map.has_key?(body, "headers")
+      refute Map.has_key?(body, "tags")
+    end
+
     test "needs html, text or both", %{name: name} do
       assert {:error, %Error{code: "invalid_form", field: "html"}} =
                Emails.send(name, to: "user@example.com", template_key: "receipt", subject: "Hi")
@@ -822,7 +865,9 @@ defmodule PostHog.EmailsTest do
           capture_engagement: "yes",
           sensitive: "yes",
           tracking: "yes",
-          tracking: quote(do: %{clicks: "yes"})
+          tracking: quote(do: %{clicks: "yes"}),
+          headers: "X-Entity-Ref-ID: order-1234",
+          tags: "plan=pro"
         ] do
       test "refuses a #{field} of #{Macro.to_string(value)}", %{name: name} do
         field = unquote(field)
@@ -1236,7 +1281,7 @@ defmodule PostHog.EmailsTest do
       assert nothing_sent?(fake)
     end
 
-    test "a template send takes empty lists as left out", %{name: name, fake: fake} do
+    test "a template send takes empty lists and maps as left out", %{name: name, fake: fake} do
       assert {:ok, _} =
                Emails.send(name,
                  to: "user@example.com",
@@ -1244,11 +1289,17 @@ defmodule PostHog.EmailsTest do
                  reply_to: [],
                  cc: [],
                  bcc: [],
-                 attachments: []
+                 attachments: [],
+                 headers: %{},
+                 tags: %{}
                )
 
       assert [{_id, email}] = FakePostHog.messages(fake)
-      refute Enum.any?(["reply_to", "cc", "bcc", "attachments"], &Map.has_key?(email, &1))
+
+      refute Enum.any?(
+               ["reply_to", "cc", "bcc", "attachments", "headers", "tags"],
+               &Map.has_key?(email, &1)
+             )
     end
 
     test "retries an unavailable send with files, and the email goes out once", %{
@@ -1656,13 +1707,13 @@ defmodule PostHog.EmailsTest do
       assert {:error,
               %Error{
                 code: "invalid_form",
-                field: "headers",
-                fix: "Remove headers and send again."
+                field: "metadata",
+                fix: "Remove metadata and send again."
               }} =
                Emails.send(name,
                  to: "user@example.com",
                  template_id: @template_id,
-                 headers: %{"X-Campaign" => "welcome"}
+                 metadata: %{"campaign" => "welcome"}
                )
 
       refute_requested()

@@ -62,6 +62,18 @@ defmodule PostHog.Emails do
         distinct_id: "user_123"
       )
 
+  Tag the email for breakdowns and set a header of your own:
+
+      PostHog.Emails.send(
+        to: "user@example.com",
+        template_key: "order-shipped",
+        subject: "Your order shipped",
+        html: rendered_html,
+        headers: %{"X-Entity-Ref-ID" => "order-1234"},
+        tags: %{"plan" => "pro", "flow" => "order-shipped"},
+        distinct_id: "user_123"
+      )
+
   Read what happened to it:
 
       {:ok, %PostHog.Emails.Status{status: status}} = PostHog.Emails.get(message_id)
@@ -188,6 +200,15 @@ defmodule PostHog.Emails do
     Files PostHog already has don't count.
   - `field_not_accepted`: the project can't send files yet.
 
+  A send with `:headers` or `:tags` can also return:
+
+  - `invalid_header` or `invalid_tag`: PostHog doesn't take a header or tag the send
+    names. The error's message names it when one header or tag is the problem. When PostHog
+    refuses the whole map, such as more than 8 headers or two header names that differ only in
+    case, the message names none.
+  - `sandbox_fields_unsupported`: the send came from PostHog's test sender, which takes neither.
+  - `field_not_accepted`: the project can't send headers or tags yet.
+
   An option the SDK refuses returns an error with an `invalid_*` code, such as
   `invalid_template_id`, and the name `:validation_error`, before any request.
 
@@ -241,9 +262,12 @@ defmodule PostHog.Emails do
                    :sensitive,
                    :tracking,
                    :capture_engagement,
-                   :category
+                   :category,
+                   :headers,
+                   :tags
                  ]
   @address_fields [:reply_to, :cc, :bcc]
+  @mapping_fields [:headers, :tags]
 
   @typedoc """
   Options for `send/2`. Pass `:template_id` or `:template_key`, never both.
@@ -306,11 +330,31 @@ defmodule PostHog.Emails do
     `{{ unsubscribe_url }}` with the recipient's preferences link, and adds List-Unsubscribe
     headers. A marketing email can't have `:cc` or `:bcc`. See "Message categories" in
     `PostHog.Emails`. Sent only when you set it, and needs a PostHog version that takes it.
+  - `:headers` - added in 2.26.0. A map of email header names to string values, such as
+    `%{"X-Entity-Ref-ID" => "order-1234"}`, that PostHog puts on the email itself, not on the
+    request to PostHog. PostHog takes at most 8: `In-Reply-To`, `References`,
+    `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id`, and any `X-` header except
+    `X-PostHog-*` and `X-SES-*`. A value is at most 870 ASCII characters with no line breaks;
+    only an `X-` header takes other text, up to 200 UTF-8 bytes. A header PostHog sets itself,
+    such as `List-Unsubscribe` on an email with a marketing `:category`, keeps PostHog's
+    value. PostHog refuses any other header with the error code `invalid_header`.
+  - `:tags` - added in 2.26.0. A map of at most 10 tag names to string values, such as
+    `%{"plan" => "pro"}`, that PostHog adds to the email's events as `$email_tags`: the
+    `$workflows_email_sent`, delivered, opened, clicked and bounced events. Break down by
+    `properties.$email_tags.plan` to compare emails by tag. A name is 1 to 64 letters, digits,
+    `_` or `-`, starting with a letter or digit. A value is 1 to 256 of the same characters.
+    PostHog refuses any other tag with the error code `invalid_tag`.
+
+  The SDK checks only that `:headers` and `:tags` are maps, and sends them as given: PostHog
+  checks the names, values and limits. A template send refuses both, with the error code
+  `invalid_form`. PostHog refuses both from its test sender with
+  `sandbox_fields_unsupported`, and from a PostHog version that doesn't take them yet with
+  `field_not_accepted`.
 
   An option set to `nil` counts as left out, and so does an empty `:reply_to`, `:cc`, `:bcc` or
-  `:attachments` list. A PostHog version that doesn't take a field yet, such as `:attachments`,
-  refuses the send with an error whose `:field` names it, and never drops the field to send the
-  rest.
+  `:attachments` list, and an empty `:headers` or `:tags` map. A PostHog version that doesn't take
+  a field yet, such as `:attachments`, refuses the send with an error whose `:field` names it,
+  and never drops the field to send the rest.
   """
   @type send_option() ::
           {:to, String.t()}
@@ -332,6 +376,8 @@ defmodule PostHog.Emails do
           | {:tracking, tracking() | nil}
           | {:capture_engagement, boolean() | nil}
           | {:category, String.t() | nil}
+          | {:headers, %{optional(String.t()) => String.t()} | nil}
+          | {:tags, %{optional(String.t()) => String.t()} | nil}
 
   @typedoc """
   A file sent with the email. `:content` is the file's raw bytes, such as `File.read!/1`
@@ -517,8 +563,9 @@ defmodule PostHog.Emails do
 
   defp prepare_send(_options), do: invalid_options()
 
-  # Options are often built generically, so an empty list counts as left out on both forms.
+  # Options are often built generically, so an empty list or map counts as left out on both forms.
   defp left_out?({key, []}) when key in [:attachments | @address_fields], do: true
+  defp left_out?({key, value}) when key in @mapping_fields and value == %{}, do: true
   defp left_out?({_key, value}), do: is_nil(value)
 
   defp invalid_options,
@@ -599,7 +646,9 @@ defmodule PostHog.Emails do
          :from,
          :capture_engagement,
          :sensitive,
-         :category
+         :category,
+         :headers,
+         :tags
        ])
        |> put_tracking(options)
        |> put_addresses(options)}
@@ -624,8 +673,17 @@ defmodule PostHog.Emails do
 
   defp check_code_fields(options) do
     with :ok <- check_content(options),
-         :ok <- check_sender(options) do
-      check_category(options)
+         :ok <- check_sender(options),
+         :ok <- check_category(options) do
+      check_mappings(options)
+    end
+  end
+
+  # PostHog checks the names and values, so the SDK checks only the shape.
+  defp check_mappings(options) do
+    case Enum.find(@mapping_fields, &(Map.has_key?(options, &1) and not is_map(options[&1]))) do
+      nil -> :ok
+      field -> invalid("invalid_form", "#{field} must be a map of names to strings.", "#{field}")
     end
   end
 
