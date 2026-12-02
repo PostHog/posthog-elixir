@@ -642,8 +642,7 @@ defmodule PostHog.EmailsTest do
                  text: "Thanks",
                  reply_to: ["a@example.com", "b@example.com"],
                  capture_engagement: false,
-                 html: nil,
-                 category: nil
+                 html: nil
                )
 
       assert sent_body() == %{
