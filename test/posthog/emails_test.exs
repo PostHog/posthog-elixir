@@ -819,13 +819,14 @@ defmodule PostHog.EmailsTest do
       template_send = [to: "user@example.com", template_id: @template_id]
 
       for send <- [code_send, with_file, template_send],
-          category <- ["newsletter", "transactional", "", :newsletter, %{key: "newsletter"}] do
+          category <- ["newsletter", "transactional", "", false, :newsletter, %{key: "newsletter"}] do
         assert {:error,
                 %Error{code: "invalid_form", field: "category", name: :validation_error} = error} =
                  Emails.send(name, send ++ [category: category])
 
+        assert error.message =~ "transactional only"
         assert error.fix =~ "PostHog workflow"
-        refute error.fix =~ ~r/remove/i
+        refute error.fix =~ ~r/remove|omit|drop/i
       end
 
       for send <- [code_send, template_send] do
@@ -834,8 +835,9 @@ defmodule PostHog.EmailsTest do
         assert {:error, %Error{code: "invalid_form", field: "category"} = error} =
                  Emails.send(name, options)
 
+        assert error.message =~ "transactional only"
         assert error.fix =~ "PostHog workflow"
-        refute error.fix =~ ~r/remove/i
+        refute error.fix =~ ~r/remove|omit|drop/i
       end
 
       for route <- [:uploads, :storage, :send],
