@@ -1,5 +1,17 @@
 # posthog
 
+## 2.25.1 — 2026-12-02
+
+### Patch changes
+
+- [1c34a16](https://github.com/posthog/posthog-elixir/commit/1c34a16fe0442f2421a8a9b4cfd3e158250dab00) Local feature flag evaluation no longer matches a `group` property filter without `group_type_index` in a person-aggregated condition against person properties. The filter is now inconclusive with the `:unsupported_definition` reason, also when its key is listed as known absent, so the flag falls back to remote evaluation. — Thanks @marandaneto!
+
+## 2.25.0 — 2026-12-02
+
+### Minor changes
+
+- [b2d0085](https://github.com/posthog/posthog-elixir/commit/b2d0085e211ef96b0a01bb516b729faa0c742abe) A send with `:template_key` takes a `:category`: the key of one of the project's message categories, such as `"newsletter"`. A marketing category skips recipients who opted out, fills `{{ unsubscribe_url }}` and adds List-Unsubscribe headers. — Thanks @Silthus!
+
 ## 2.24.0 — 2026-11-26
 
 ### Minor changes
