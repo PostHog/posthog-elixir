@@ -844,6 +844,21 @@ defmodule PostHog.EmailsTest do
 
       assert nothing_sent?(fake)
     end
+
+    test "sends a nil category as before, without the field", %{name: name, fake: fake} do
+      assert {:ok, _} =
+               Emails.send(name,
+                 to: "user@example.com",
+                 template_key: "receipt",
+                 subject: "Hi",
+                 text: "Thanks",
+                 category: nil
+               )
+
+      assert [body] = FakePostHog.received(fake, :send)
+      assert body["template_key"] == "receipt"
+      refute Map.has_key?(body, "category")
+    end
   end
 
   describe "send/2 with cc and bcc" do
