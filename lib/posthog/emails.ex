@@ -651,8 +651,6 @@ defmodule PostHog.Emails do
     end
   end
 
-  # Deprecated: a code send can't name a message category, so a marketing email must never go
-  # out as transactional email, which skips opt-outs.
   defp refuse_category(%{category: _}) do
     {:error,
      Error.new(
