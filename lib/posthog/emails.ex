@@ -76,9 +76,9 @@ defmodule PostHog.Emails do
 
   ## Message categories
 
-  Email sent from code is transactional only. `:category` is deprecated: a send that sets it
-  returns an `invalid_form` error and sends nothing. Send marketing email through a PostHog
-  workflow, where opt-outs and unsubscribe links apply.
+  Email sent from code is transactional only. `:category` is deprecated: a send that sets it to
+  anything but `nil` returns an `invalid_form` error and sends nothing. Send marketing email
+  through a PostHog workflow, where opt-outs and unsubscribe links apply.
 
   ## Where requests go
 

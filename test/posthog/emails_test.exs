@@ -768,23 +768,6 @@ defmodule PostHog.EmailsTest do
       refute_requested()
     end
 
-    test "refuses any category before a request, on both forms", %{name: name} do
-      expect(API.Mock, :request, 0, fn _client, _method, _url, _opts -> accepted() end)
-      code_send = [to: "user@example.com", template_key: "receipt", subject: "Hi", html: "<p/>"]
-      with_file = code_send ++ [attachments: [%{filename: "a.txt", content: "a"}]]
-      template_send = [to: "user@example.com", template_id: @template_id]
-
-      for send <- [code_send, with_file, template_send],
-          category <- ["newsletter", "transactional", "", :newsletter, %{key: "newsletter"}] do
-        assert {:error,
-                %Error{code: "invalid_form", field: "category", name: :validation_error} = error} =
-                 Emails.send(name, send ++ [category: category])
-
-        assert error.fix =~ "PostHog workflow"
-        refute error.fix =~ "Remove"
-      end
-    end
-
     test "refuses a reply_to that is not addresses", %{name: name} do
       assert {:error, %Error{code: "invalid_form", field: "reply_to"}} =
                Emails.send(name,
@@ -823,6 +806,35 @@ defmodule PostHog.EmailsTest do
   # What a refused send leaves behind at PostHog: no email and no file.
   defp nothing_sent?(fake),
     do: FakePostHog.messages(fake) == [] and FakePostHog.files(fake) == %{}
+
+  describe "send/2 with a category" do
+    @describetag config: [api_client_module: PostHog.EmailsTest.ReqTestClient]
+
+    setup do
+      %{fake: FakePostHog.start!()}
+    end
+
+    test "refuses any category before a request, on both forms", %{name: name, fake: fake} do
+      code_send = [to: "user@example.com", template_key: "receipt", subject: "Hi", html: "<p/>"]
+      with_file = code_send ++ [attachments: [%{filename: "a.txt", content: "a"}]]
+      template_send = [to: "user@example.com", template_id: @template_id]
+
+      for send <- [code_send, with_file, template_send],
+          category <- ["newsletter", "transactional", "", :newsletter, %{key: "newsletter"}] do
+        assert {:error,
+                %Error{code: "invalid_form", field: "category", name: :validation_error} = error} =
+                 Emails.send(name, send ++ [category: category])
+
+        assert error.fix =~ "PostHog workflow"
+        refute error.fix =~ ~r/remove/i
+      end
+
+      for route <- [:uploads, :storage, :send],
+          do: assert(FakePostHog.received(fake, route) == [])
+
+      assert nothing_sent?(fake)
+    end
+  end
 
   describe "send/2 with cc and bcc" do
     @describetag config: [api_client_module: PostHog.EmailsTest.ReqTestClient]
