@@ -1,5 +1,17 @@
 # posthog
 
+## 2.26.0 — 2026-12-02
+
+### Minor changes
+
+- [12299d8](https://github.com/posthog/posthog-elixir/commit/12299d884f26e56a3300e36da7dd4d328ca5c4e8) `PostHog.Emails.send/2` takes `:headers` and `:tags` on a send with `:template_key`. Headers go on the email itself, and tags come back as `$email_tags` on the email's events. — Thanks @mayteio for your first contribution 🎉!
+
+## 2.25.1 — 2026-12-02
+
+### Patch changes
+
+- [1c34a16](https://github.com/posthog/posthog-elixir/commit/1c34a16fe0442f2421a8a9b4cfd3e158250dab00) Local feature flag evaluation no longer matches a `group` property filter without `group_type_index` in a person-aggregated condition against person properties. The filter is now inconclusive with the `:unsupported_definition` reason, also when its key is listed as known absent, so the flag falls back to remote evaluation. — Thanks @marandaneto!
+
 ## 2.25.0 — 2026-12-02
 
 ### Minor changes
