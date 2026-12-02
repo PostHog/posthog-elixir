@@ -553,8 +553,7 @@ defmodule PostHog.EmailsTest do
     for {field, value} <- [
           subject: "Hi",
           tracking: false,
-          sensitive: true,
-          category: "newsletter"
+          sensitive: true
         ] do
       test "refuses the code form field #{field}", %{name: name} do
         field_name = Atom.to_string(unquote(field))
@@ -769,37 +768,18 @@ defmodule PostHog.EmailsTest do
       refute_requested()
     end
 
-    test "sends category as the key string", %{name: name} do
-      expect_reply(accepted())
+    test "refuses any category before a request, on both forms", %{name: name} do
+      code_send = [to: "user@example.com", template_key: "receipt", subject: "Hi", html: "<p/>"]
+      template_send = [to: "user@example.com", template_id: @template_id]
 
-      assert {:ok, _} =
-               Emails.send(name,
-                 to: "user@example.com",
-                 template_key: "newsletter-2026-11",
-                 subject: "What's new",
-                 html: "<p>What's new.</p>",
-                 category: "newsletter"
-               )
+      for send <- [code_send, template_send],
+          category <- ["newsletter", "transactional", "", :newsletter, %{key: "newsletter"}] do
+        assert {:error,
+                %Error{code: "invalid_form", field: "category", name: :validation_error} = error} =
+                 Emails.send(name, send ++ [category: category])
 
-      assert sent_body() == %{
-               "to" => "user@example.com",
-               "template_key" => "newsletter-2026-11",
-               "subject" => "What's new",
-               "html" => "<p>What's new.</p>",
-               "category" => "newsletter"
-             }
-    end
-
-    test "refuses a category that is not a string", %{name: name} do
-      for category <- [:newsletter, %{key: "newsletter"}] do
-        assert {:error, %Error{code: "invalid_form", field: "category"}} =
-                 Emails.send(name,
-                   to: "user@example.com",
-                   template_key: "receipt",
-                   subject: "Hi",
-                   html: "<p/>",
-                   category: category
-                 )
+        assert error.fix =~ "PostHog workflow"
+        refute error.fix =~ "Remove"
       end
 
       refute_requested()
@@ -895,7 +875,7 @@ defmodule PostHog.EmailsTest do
         assert field_name == to_string(field)
 
         assert error.why =~
-                 "sets its own sender, copies, subject, content, attachments, tracking, sensitive setting and category"
+                 "sets its own sender, copies, subject, content, attachments, tracking and sensitive setting"
 
         assert error.fix =~ "template_key"
       end
