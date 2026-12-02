@@ -1,6 +1,6 @@
 defmodule PostHog.Emails do
   @moduledoc """
-  Send email, such as a password reset, a receipt or a product update, and read its status.
+  Send transactional email, such as a password reset or a receipt, and read its status.
 
   An email goes out in one of two forms:
 
@@ -88,21 +88,9 @@ defmodule PostHog.Emails do
 
   ## Message categories
 
-  A send with `:template_key` can name a `:category`: the key of one of the project's message
-  categories, such as `"newsletter"`. A marketing category skips recipients who opted out of it
-  or of all marketing email, fills `{{ unsubscribe_url }}` in `:html` and `:text` with the
-  recipient's preferences link, and adds List-Unsubscribe headers. A marketing email can't have
-  `:cc` or `:bcc`. A transactional category only files the email. A skipped recipient doesn't
-  fail the send: `get/2` reports the email as `failed` with the reason `recipient_opted_out`.
-
-      PostHog.Emails.send(
-        to: "user@example.com",
-        template_key: "newsletter-2026-11",
-        subject: "What's new",
-        html: ~s(<p>What's new.</p><p><a href="{{ unsubscribe_url }}">Unsubscribe</a></p>),
-        category: "newsletter",
-        distinct_id: "user_123"
-      )
+  Email sent from code is transactional only. `:category` is deprecated: a send that sets it to
+  anything but `nil` returns an `invalid_form` error and sends nothing. Send marketing email
+  through a PostHog workflow, where opt-outs and unsubscribe links apply.
 
   ## Where requests go
 
@@ -180,15 +168,6 @@ defmodule PostHog.Emails do
   - `marketing_template` (400): the template that `:template_id` names is in a marketing
     category. PostHog sends only transactional templates.
 
-  A send with `:category` can also return:
-
-  - `category_not_found` (400): the project has no category with that key, or it is deleted.
-  - `marketing_copies_unsupported` (400): a marketing email has `:cc` or `:bcc`. The error's
-    `:field` names which.
-  - `sandbox_fields_unsupported` (400): a marketing category while the project has no verified
-    sending domain, so the email would go out from the PostHog test sender.
-  - `workflow_can_wait` (400): a marketing email carries `:attachments`.
-
   A send with files can also return:
 
   - `too_many_attachments` or `message_too_large`: over 10 files, or over 40 MB after Base64
@@ -262,7 +241,6 @@ defmodule PostHog.Emails do
                    :sensitive,
                    :tracking,
                    :capture_engagement,
-                   :category,
                    :headers,
                    :tags
                  ]
@@ -325,19 +303,16 @@ defmodule PostHog.Emails do
   - `:capture_engagement` - deprecated: use `tracking: %{engagement: false}` instead. Whether
     PostHog captures the email's engagement events. It still works, but a send can't set both.
     Sent only when you set it.
-  - `:category` - the key of one of the project's message categories, such as `"newsletter"`.
-    A marketing category skips recipients who opted out of it or of all marketing email, fills
-    `{{ unsubscribe_url }}` with the recipient's preferences link, and adds List-Unsubscribe
-    headers. A marketing email can't have `:cc` or `:bcc`. See "Message categories" in
-    `PostHog.Emails`. Sent only when you set it, and needs a PostHog version that takes it.
+  - `:category` - deprecated: email sent from code is transactional only. A send that sets it
+    returns an `invalid_form` error with `:field` `"category"` and sends nothing, on both forms.
+    Send marketing email through a PostHog workflow instead. Never sent to PostHog.
   - `:headers` - added in 2.26.0. A map of email header names to string values, such as
     `%{"X-Entity-Ref-ID" => "order-1234"}`, that PostHog puts on the email itself, not on the
     request to PostHog. PostHog takes at most 8: `In-Reply-To`, `References`,
     `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id`, and any `X-` header except
     `X-PostHog-*` and `X-SES-*`. A value is at most 870 ASCII characters with no line breaks;
-    only an `X-` header takes other text, up to 200 UTF-8 bytes. A header PostHog sets itself,
-    such as `List-Unsubscribe` on an email with a marketing `:category`, keeps PostHog's
-    value. PostHog refuses any other header with the error code `invalid_header`.
+    only an `X-` header takes other text, up to 200 UTF-8 bytes. A header PostHog sets itself keeps
+    PostHog's value. PostHog refuses any other header with the error code `invalid_header`.
   - `:tags` - added in 2.26.0. A map of at most 10 tag names to string values, such as
     `%{"plan" => "pro"}`, that PostHog adds to the email's events as `$email_tags`: the
     `$workflows_email_sent`, delivered, opened, clicked and bounced events. Break down by
@@ -572,7 +547,8 @@ defmodule PostHog.Emails do
     do: {:error, Error.new("invalid_form", "send takes a keyword list or a map of options.")}
 
   defp prepare(options) do
-    with :ok <- check_recipient(options),
+    with :ok <- refuse_category(options),
+         :ok <- check_recipient(options),
          {:ok, content} <- content(options),
          {:ok, files} <- attachments(options),
          {:ok, idempotency_key} <- idempotency_key(options),
@@ -646,7 +622,6 @@ defmodule PostHog.Emails do
          :from,
          :capture_engagement,
          :sensitive,
-         :category,
          :headers,
          :tags
        ])
@@ -673,8 +648,7 @@ defmodule PostHog.Emails do
 
   defp check_code_fields(options) do
     with :ok <- check_content(options),
-         :ok <- check_sender(options),
-         :ok <- check_category(options) do
+         :ok <- check_sender(options) do
       check_mappings(options)
     end
   end
@@ -734,11 +708,20 @@ defmodule PostHog.Emails do
     end
   end
 
-  defp check_category(options) do
-    if not_string?(options, :category),
-      do: invalid("invalid_form", "category must be a string.", "category"),
-      else: :ok
+  defp refuse_category(options)
+       when is_map_key(options, :category) or is_map_key(options, "category") do
+    {:error,
+     Error.new(
+       "invalid_form",
+       "Email sent from code is transactional only, so no email was sent.",
+       field: "category",
+       why:
+         "PostHog sends email from code as transactional email, which skips marketing opt-outs.",
+       fix: "Send marketing email through a PostHog workflow, where opt-outs apply."
+     )}
   end
+
+  defp refuse_category(_options), do: :ok
 
   defp not_string?(options, field),
     do: Map.has_key?(options, field) and not is_binary(Map.fetch!(options, field))
@@ -793,7 +776,7 @@ defmodule PostHog.Emails do
       {why, how} =
         case form do
           :template ->
-            {"A template made in PostHog sets its own sender, copies, subject, content, attachments, tracking, sensitive setting and category, and follows the project's engagement setting.",
+            {"A template made in PostHog sets its own sender, copies, subject, content, attachments, tracking and sensitive setting, and follows the project's engagement setting.",
              "send content from your code with template_key"}
 
           :code ->

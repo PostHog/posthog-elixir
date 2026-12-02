@@ -554,7 +554,6 @@ defmodule PostHog.EmailsTest do
           subject: "Hi",
           tracking: false,
           sensitive: true,
-          category: "newsletter",
           headers: quote(do: %{"X-Entity-Ref-ID" => "order-1234"}),
           tags: quote(do: %{"plan" => "pro"})
         ] do
@@ -645,8 +644,7 @@ defmodule PostHog.EmailsTest do
                  text: "Thanks",
                  reply_to: ["a@example.com", "b@example.com"],
                  capture_engagement: false,
-                 html: nil,
-                 category: nil
+                 html: nil
                )
 
       assert sent_body() == %{
@@ -812,42 +810,6 @@ defmodule PostHog.EmailsTest do
       refute_requested()
     end
 
-    test "sends category as the key string", %{name: name} do
-      expect_reply(accepted())
-
-      assert {:ok, _} =
-               Emails.send(name,
-                 to: "user@example.com",
-                 template_key: "newsletter-2026-11",
-                 subject: "What's new",
-                 html: "<p>What's new.</p>",
-                 category: "newsletter"
-               )
-
-      assert sent_body() == %{
-               "to" => "user@example.com",
-               "template_key" => "newsletter-2026-11",
-               "subject" => "What's new",
-               "html" => "<p>What's new.</p>",
-               "category" => "newsletter"
-             }
-    end
-
-    test "refuses a category that is not a string", %{name: name} do
-      for category <- [:newsletter, %{key: "newsletter"}] do
-        assert {:error, %Error{code: "invalid_form", field: "category"}} =
-                 Emails.send(name,
-                   to: "user@example.com",
-                   template_key: "receipt",
-                   subject: "Hi",
-                   html: "<p/>",
-                   category: category
-                 )
-      end
-
-      refute_requested()
-    end
-
     test "refuses a reply_to that is not addresses", %{name: name} do
       assert {:error, %Error{code: "invalid_form", field: "reply_to"}} =
                Emails.send(name,
@@ -888,6 +850,69 @@ defmodule PostHog.EmailsTest do
   # What a refused send leaves behind at PostHog: no email and no file.
   defp nothing_sent?(fake),
     do: FakePostHog.messages(fake) == [] and FakePostHog.files(fake) == %{}
+
+  describe "send/2 with a category" do
+    @describetag config: [api_client_module: PostHog.EmailsTest.ReqTestClient]
+
+    setup do
+      %{fake: FakePostHog.start!()}
+    end
+
+    test "refuses any category before a request, on both forms", %{name: name, fake: fake} do
+      code_send = [to: "user@example.com", template_key: "receipt", subject: "Hi", html: "<p/>"]
+      with_file = code_send ++ [attachments: [%{filename: "a.txt", content: "a"}]]
+      template_send = [to: "user@example.com", template_id: @template_id]
+
+      for send <- [code_send, with_file, template_send],
+          category <- [
+            "newsletter",
+            "transactional",
+            "",
+            false,
+            :newsletter,
+            %{key: "newsletter"}
+          ] do
+        assert {:error,
+                %Error{code: "invalid_form", field: "category", name: :validation_error} = error} =
+                 Emails.send(name, send ++ [category: category])
+
+        assert error.message =~ "transactional only"
+        assert error.fix =~ "PostHog workflow"
+        refute error.fix =~ ~r/remove|omit|drop/i
+      end
+
+      for send <- [code_send, template_send] do
+        options = send |> Map.new() |> Map.put("category", "newsletter")
+
+        assert {:error, %Error{code: "invalid_form", field: "category"} = error} =
+                 Emails.send(name, options)
+
+        assert error.message =~ "transactional only"
+        assert error.fix =~ "PostHog workflow"
+        refute error.fix =~ ~r/remove|omit|drop/i
+      end
+
+      for route <- [:uploads, :storage, :send],
+          do: assert(FakePostHog.received(fake, route) == [])
+
+      assert nothing_sent?(fake)
+    end
+
+    test "sends a nil category as before, without the field", %{name: name, fake: fake} do
+      assert {:ok, _} =
+               Emails.send(name,
+                 to: "user@example.com",
+                 template_key: "receipt",
+                 subject: "Hi",
+                 text: "Thanks",
+                 category: nil
+               )
+
+      assert [body] = FakePostHog.received(fake, :send)
+      assert body["template_key"] == "receipt"
+      refute Map.has_key?(body, "category")
+    end
+  end
 
   describe "send/2 with cc and bcc" do
     @describetag config: [api_client_module: PostHog.EmailsTest.ReqTestClient]
@@ -940,7 +965,7 @@ defmodule PostHog.EmailsTest do
         assert field_name == to_string(field)
 
         assert error.why =~
-                 "sets its own sender, copies, subject, content, attachments, tracking, sensitive setting and category"
+                 "sets its own sender, copies, subject, content, attachments, tracking and sensitive setting"
 
         assert error.fix =~ "template_key"
       end
