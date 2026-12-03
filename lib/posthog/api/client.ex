@@ -171,12 +171,14 @@ defmodule PostHog.API.Client do
     # No TLS options on purpose, so Erlang's :ssl picks the key exchange group. OTP 29+ built
     # against OpenSSL 3.5+ prefers the post-quantum hybrid x25519mlkem768, which PostHog's hosts
     # accept. OTP 28.3+ offers it last, after the classical groups, so servers normally pick a
-    # classical one. Moving it first through Req.default_options/1, which this client and email
-    # attachment uploads honour, makes it preferred:
+    # classical one. Moving it first in Req's default options makes it preferred, for this client
+    # and for email attachment uploads, which reuse its groups. This client is built once when
+    # PostHog starts, so set it in config rather than calling Req.default_options/1 later:
     #
-    #     Req.default_options(
-    #       connect_options: [transport_opts: [supported_groups: [:x25519mlkem768, :x25519, :secp256r1]]]
-    #     )
+    #     config :req,
+    #       default_options: [
+    #         connect_options: [transport_opts: [supported_groups: [:x25519mlkem768, :x25519, :secp256r1]]]
+    #       ]
     #
     # Pinning supported_groups here would cap users at whatever this SDK knew about.
     client =

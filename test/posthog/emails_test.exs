@@ -2473,15 +2473,8 @@ defmodule PostHog.EmailsTlsGroupsTest do
 
   setup {Req.Test, :verify_on_exit!}
 
-  setup context do
+  setup do
     previous = Application.fetch_env(:req, :default_options)
-
-    Application.put_env(:req, :default_options,
-      connect_options: [
-        timeout: 1,
-        transport_opts: [supported_groups: [:x25519mlkem768, :x25519], verify: :verify_none]
-      ]
-    )
 
     on_exit(fn ->
       case previous do
@@ -2489,14 +2482,16 @@ defmodule PostHog.EmailsTlsGroupsTest do
         :error -> Application.delete_env(:req, :default_options)
       end
     end)
+  end
 
+  defp start_posthog(name) do
     config =
       [
         api_host: "https://us.i.posthog.com",
         api_key: "phc_project_key",
         secret_key: "phs_secret_key",
         api_client_module: PostHog.EmailsTest.ReqTestClient,
-        supervisor_name: context.test,
+        supervisor_name: name,
         enable_local_evaluation: false
       ]
       |> PostHog.Config.validate!()
@@ -2506,28 +2501,50 @@ defmodule PostHog.EmailsTlsGroupsTest do
       )
 
     start_link_supervised!({PostHog.Supervisor, config})
-    %{name: context.test, fake: FakePostHog.start!()}
+    FakePostHog.start!()
   end
 
-  test "an upload takes only the app's TLS key exchange groups from its Req defaults", %{
-    name: name,
-    fake: fake
-  } do
+  defp send_with_file(name, file) do
+    Emails.send(name,
+      to: "user@example.com",
+      template_key: "receipt",
+      subject: "Hi",
+      html: "<p/>",
+      attachments: [%{filename: "a.txt", content: file}]
+    )
+  end
+
+  test "an upload takes only the TLS key exchange groups from the SDK's client", %{test: name} do
+    Application.put_env(:req, :default_options,
+      connect_options: [
+        timeout: 1,
+        transport_opts: [supported_groups: [:x25519mlkem768, :x25519], verify: :verify_none]
+      ]
+    )
+
+    fake = start_posthog(name)
     file = "file bytes"
 
-    assert {:ok, %Emails.SendResult{}} =
-             Emails.send(name,
-               to: "user@example.com",
-               template_key: "receipt",
-               subject: "Hi",
-               html: "<p/>",
-               attachments: [%{filename: "a.txt", content: file}]
-             )
+    assert {:ok, %Emails.SendResult{}} = send_with_file(name, file)
 
     assert_received {:upload_connect_options,
                      [transport_opts: [supported_groups: [:x25519mlkem768, :x25519]]]}
 
     sha256 = :crypto.hash(:sha256, file) |> Base.encode16(case: :lower)
     assert FakePostHog.files(fake) == %{sha256 => file}
+  end
+
+  # PostHog's API requests use the groups their client was built with, so an upload must not pick
+  # up groups the app sets later, such as a classical-only list meant for its own requests.
+  test "an upload ignores TLS groups set after the SDK's client was built", %{test: name} do
+    Application.delete_env(:req, :default_options)
+    start_posthog(name)
+
+    Application.put_env(:req, :default_options,
+      connect_options: [transport_opts: [supported_groups: [:x25519]]]
+    )
+
+    assert {:ok, %Emails.SendResult{}} = send_with_file(name, "file bytes")
+    assert_received {:upload_connect_options, nil}
   end
 end
