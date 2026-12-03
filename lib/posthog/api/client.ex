@@ -168,6 +168,16 @@ defmodule PostHog.API.Client do
 
   @impl __MODULE__
   def client(api_key, api_host) do
+    # No TLS options on purpose, so Erlang's :ssl picks the key exchange group. OTP 29+ built
+    # against OpenSSL 3.5+ prefers the post-quantum hybrid x25519mlkem768, which PostHog's hosts
+    # accept. OTP 28.3+ supports it but needs opting in through Req.default_options/1, which
+    # this client and email attachment uploads honour:
+    #
+    #     Req.default_options(
+    #       connect_options: [transport_opts: [supported_groups: [:x25519mlkem768, :x25519, :secp256r1]]]
+    #     )
+    #
+    # Pinning supported_groups here would cap users at whatever this SDK knew about.
     client =
       Req.new(
         base_url: api_host,

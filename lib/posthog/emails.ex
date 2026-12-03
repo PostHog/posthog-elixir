@@ -128,8 +128,10 @@ defmodule PostHog.Emails do
 
   Your app must be able to reach the storage host that PostHog's answer names directly: an
   upload doesn't go through a proxy, and it ignores your app's `Req.default_options`, which are
-  meant for other requests. If an upload fails, the SDK sends nothing and returns
-  `attachment_upload_failed` with what the storage answered. An upload gets the request timeout
+  meant for other requests, except the TLS key exchange groups set as
+  `connect_options: [transport_opts: [supported_groups: groups]]`, so an upload uses the
+  post-quantum key exchange your app opts in to. If an upload fails, the SDK sends nothing and
+  returns `attachment_upload_failed` with what the storage answered. An upload gets the request timeout
   plus ten seconds per MB of the file. It retries network errors and storage answers of HTTP 429,
   500, 502, 503 and 504, as a send retries, honouring `Retry-After`.
 
@@ -991,7 +993,9 @@ defmodule PostHog.Emails do
   # an auth or compress_body set for other requests. The storage gets the bytes and the headers
   # PostHog signed the upload with, nothing else. Without Req's steps it never follows a redirect,
   # so the file goes only to the URL PostHog signed. It reads only the start of the storage's
-  # answer, so a storage that answers without end can't fill the app's memory.
+  # answer, so a storage that answers without end can't fill the app's memory. The one default it
+  # takes is the TLS key exchange groups, so an app on OTP 28.3+ that opts in to post-quantum key
+  # exchange through Req.default_options uploads with it too.
   defp send_upload(connection, upload, content, timeout_ms) do
     request =
       Req.Request.new(
@@ -999,7 +1003,7 @@ defmodule PostHog.Emails do
         url: upload.url,
         headers: for({name, value} <- upload.headers, do: {String.downcase(name), value}),
         body: content,
-        options: [receive_timeout: timeout_ms]
+        options: [receive_timeout: timeout_ms] ++ upload_connect_options()
       )
       |> Map.put(:into, &keep_start/2)
       |> with_upload_adapter(connection.upload_adapter)
@@ -1010,6 +1014,18 @@ defmodule PostHog.Emails do
         {_request, exception} -> {:error, exception}
       end
     end)
+  end
+
+  defp upload_connect_options do
+    with connect_options when is_list(connect_options) <-
+           Keyword.get(Req.default_options(), :connect_options),
+         transport_opts when is_list(transport_opts) <-
+           Keyword.get(connect_options, :transport_opts),
+         {:ok, groups} <- Keyword.fetch(transport_opts, :supported_groups) do
+      [connect_options: [transport_opts: [supported_groups: groups]]]
+    else
+      _ -> []
+    end
   end
 
   defp keep_start({:data, data}, {request, response}) do

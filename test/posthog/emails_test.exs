@@ -2454,3 +2454,80 @@ defmodule PostHog.EmailsReqDefaultsTest do
     assert [{^id, %{"attachments" => [%{"sha256" => ^sha256}]}}] = FakePostHog.messages(fake)
   end
 end
+
+defmodule PostHog.EmailsTlsGroupsTest do
+  # Req.default_options is app-wide, so this runs alone, after the async tests.
+  use ExUnit.Case, async: false
+
+  alias PostHog.Emails
+  alias PostHog.EmailsTest.FakePostHog
+
+  defmodule RecordingStorage do
+    @moduledoc false
+    # The test storage, reporting the connect options each upload would open its socket with.
+    def run(request) do
+      send(request.options.test_pid, {:upload_connect_options, request.options[:connect_options]})
+      Req.Plug.run(request)
+    end
+  end
+
+  setup {Req.Test, :verify_on_exit!}
+
+  setup context do
+    previous = Application.fetch_env(:req, :default_options)
+
+    Application.put_env(:req, :default_options,
+      connect_options: [
+        timeout: 1,
+        transport_opts: [supported_groups: [:x25519mlkem768, :x25519], verify: :verify_none]
+      ]
+    )
+
+    on_exit(fn ->
+      case previous do
+        {:ok, options} -> Application.put_env(:req, :default_options, options)
+        :error -> Application.delete_env(:req, :default_options)
+      end
+    end)
+
+    config =
+      [
+        api_host: "https://us.i.posthog.com",
+        api_key: "phc_project_key",
+        secret_key: "phs_secret_key",
+        api_client_module: PostHog.EmailsTest.ReqTestClient,
+        supervisor_name: context.test,
+        enable_local_evaluation: false
+      ]
+      |> PostHog.Config.validate!()
+      |> Map.put(
+        :email_upload_adapter,
+        {RecordingStorage, plug: {Req.Test, PostHog.EmailsTest.Storage}, test_pid: self()}
+      )
+
+    start_link_supervised!({PostHog.Supervisor, config})
+    %{name: context.test, fake: FakePostHog.start!()}
+  end
+
+  test "an upload takes only the app's TLS key exchange groups from its Req defaults", %{
+    name: name,
+    fake: fake
+  } do
+    file = "file bytes"
+
+    assert {:ok, %Emails.SendResult{}} =
+             Emails.send(name,
+               to: "user@example.com",
+               template_key: "receipt",
+               subject: "Hi",
+               html: "<p/>",
+               attachments: [%{filename: "a.txt", content: file}]
+             )
+
+    assert_received {:upload_connect_options,
+                     [transport_opts: [supported_groups: [:x25519mlkem768, :x25519]]]}
+
+    sha256 = :crypto.hash(:sha256, file) |> Base.encode16(case: :lower)
+    assert FakePostHog.files(fake) == %{sha256 => file}
+  end
+end

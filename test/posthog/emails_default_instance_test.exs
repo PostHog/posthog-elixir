@@ -1,7 +1,7 @@
 defmodule PostHog.EmailsDefaultInstanceTest do
   # Other modules start the default PostHog instance too, so this one runs in their group.
   use PostHog.Case,
-    async: Version.match?(System.version(), ">= 1.18.0"),
+    async: true,
     group: PostHog
 
   # A secret key would also start the flag definition loader, whose requests take the mock's
