@@ -1,5 +1,11 @@
 # posthog
 
+## 2.27.1 — 2026-12-04
+
+### Patch changes
+
+- [97bb3c3](https://github.com/posthog/posthog-elixir/commit/97bb3c300b50203bdb31b7e73144e5ffe0303cc0) Report Gemini cached prompt tokens in Req LLM analytics while preserving the inclusive input token total. — Thanks @pcbeingused33!
+
 ## 2.27.0 — 2026-12-04
 
 ### Minor changes
