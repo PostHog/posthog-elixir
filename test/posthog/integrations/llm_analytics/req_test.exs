@@ -660,10 +660,11 @@ defmodule PostHog.Integrations.LLMAnalytics.ReqTest do
         "responseId" => "ukoeaZ6wG8aM_PUPlbuE-A8",
         "usageMetadata" => %{
           "candidatesTokenCount" => 238,
-          "promptTokenCount" => 12,
-          "promptTokensDetails" => [%{"modality" => "TEXT", "tokenCount" => 12}],
+          "promptTokenCount" => 1200,
+          "cachedContentTokenCount" => 1000,
+          "promptTokensDetails" => [%{"modality" => "TEXT", "tokenCount" => 1200}],
           "thoughtsTokenCount" => 1169,
-          "totalTokenCount" => 1419
+          "totalTokenCount" => 2607
         }
       })
     end)
@@ -694,7 +695,9 @@ defmodule PostHog.Integrations.LLMAnalytics.ReqTest do
                      %{text: "Cite me the greatest opening line in the history of cyberpunk."}
                    ]
                  },
-                 "$ai_input_tokens": 12,
+                 "$ai_input_tokens": 1200,
+                 "$ai_cache_read_input_tokens": 1000,
+                 "$ai_cache_reporting_exclusive": false,
                  "$ai_model": "gemini-2.5-flash",
                  "$ai_output_choices": [
                    %{

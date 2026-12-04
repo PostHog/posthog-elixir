@@ -355,12 +355,14 @@ defmodule PostHog.Integrations.LLMAnalytics.Req do
     tool_use_tokens =
       if gemini_url_context?(output), do: usage["toolUsePromptTokenCount"] || 0, else: 0
 
-    successful_response_properties(
-      model,
+    model
+    |> successful_response_properties(
       output,
       input_tokens + tool_use_tokens,
       candidates_tokens + reasoning_tokens
     )
+    |> put_cache_read(usage["cachedContentTokenCount"])
+    |> flag_inclusive_cache()
   end
 
   # Anthropic Create Message
@@ -384,29 +386,28 @@ defmodule PostHog.Integrations.LLMAnalytics.Req do
 
   defp response_properties(_), do: %{}
 
-  # OpenAI-style usage counts cached tokens inside the input total. Flag it as
-  # non-exclusive so the backend does not infer Anthropic-style exclusive
-  # reporting from a claude model name served through OpenAI-compatible APIs.
   defp put_openai_cache(properties, details) when is_map(details) do
     properties
     |> put_cache_read(details["cached_tokens"])
     |> put_cache_creation(details["cache_write_tokens"])
-    |> then(fn props ->
-      cache_total =
-        Map.get(props, :"$ai_cache_read_input_tokens", 0) +
-          Map.get(props, :"$ai_cache_creation_input_tokens", 0)
-
-      # Only flag inclusive reporting when input tokens can actually contain
-      # the cache tokens; otherwise let the backend infer exclusivity.
-      input_tokens = Map.get(props, :"$ai_input_tokens")
-
-      if cache_total > 0 and is_integer(input_tokens) and input_tokens >= cache_total,
-        do: Map.put(props, :"$ai_cache_reporting_exclusive", false),
-        else: props
-    end)
+    |> flag_inclusive_cache()
   end
 
   defp put_openai_cache(properties, _), do: properties
+
+  # Only flag inclusive reporting when input tokens can actually contain
+  # the cache tokens; otherwise let the backend infer exclusivity.
+  defp flag_inclusive_cache(properties) do
+    cache_total =
+      Map.get(properties, :"$ai_cache_read_input_tokens", 0) +
+        Map.get(properties, :"$ai_cache_creation_input_tokens", 0)
+
+    input_tokens = Map.get(properties, :"$ai_input_tokens")
+
+    if cache_total > 0 and is_integer(input_tokens) and input_tokens >= cache_total,
+      do: Map.put(properties, :"$ai_cache_reporting_exclusive", false),
+      else: properties
+  end
 
   defp put_cache_read(properties, tokens) when is_integer(tokens) and tokens > 0,
     do: Map.put(properties, :"$ai_cache_read_input_tokens", tokens)
