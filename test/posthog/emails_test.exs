@@ -2454,3 +2454,131 @@ defmodule PostHog.EmailsReqDefaultsTest do
     assert [{^id, %{"attachments" => [%{"sha256" => ^sha256}]}}] = FakePostHog.messages(fake)
   end
 end
+
+defmodule PostHog.EmailsTlsGroupsTest do
+  # Req.default_options is app-wide, so this runs alone, after the async tests.
+  use ExUnit.Case, async: false
+
+  alias PostHog.Emails
+  alias PostHog.EmailsTest.FakePostHog
+  alias PostHog.EmailsTest.ReqTestClient
+
+  defmodule RecordingStorage do
+    @moduledoc false
+    # The test storage, reporting the connect options each upload would open its socket with.
+    def run(request) do
+      send(request.options.test_pid, {:upload_connect_options, request.options[:connect_options]})
+      Req.Plug.run(request)
+    end
+  end
+
+  defmodule PostQuantumClient do
+    @moduledoc false
+    # The wrapper the PostHog.API.Client docs suggest for preferring the hybrid in PostHog only.
+    @behaviour PostHog.API.Client
+
+    alias PostHog.EmailsTest.ReqTestClient
+
+    @impl true
+    def client(api_key, api_host) do
+      default = ReqTestClient.client(api_key, api_host)
+
+      custom =
+        Req.merge(default.client,
+          connect_options: [transport_opts: [supported_groups: [:x25519mlkem768, :x25519]]]
+        )
+
+      %{default | client: custom}
+    end
+
+    @impl true
+    defdelegate request(client, method, url, opts), to: PostHog.API.Client
+  end
+
+  setup {Req.Test, :verify_on_exit!}
+
+  setup do
+    previous = Application.fetch_env(:req, :default_options)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, options} -> Application.put_env(:req, :default_options, options)
+        :error -> Application.delete_env(:req, :default_options)
+      end
+    end)
+  end
+
+  defp start_posthog(name, api_client_module \\ ReqTestClient) do
+    config =
+      [
+        api_host: "https://us.i.posthog.com",
+        api_key: "phc_project_key",
+        secret_key: "phs_secret_key",
+        api_client_module: api_client_module,
+        supervisor_name: name,
+        enable_local_evaluation: false
+      ]
+      |> PostHog.Config.validate!()
+      |> Map.put(
+        :email_upload_adapter,
+        {RecordingStorage, plug: {Req.Test, PostHog.EmailsTest.Storage}, test_pid: self()}
+      )
+
+    start_link_supervised!({PostHog.Supervisor, config})
+    FakePostHog.start!()
+  end
+
+  defp send_with_file(name, file) do
+    Emails.send(name,
+      to: "user@example.com",
+      template_key: "receipt",
+      subject: "Hi",
+      html: "<p/>",
+      attachments: [%{filename: "a.txt", content: file}]
+    )
+  end
+
+  test "an upload takes only the TLS key exchange groups from the SDK's client", %{test: name} do
+    Application.put_env(:req, :default_options,
+      connect_options: [
+        timeout: 1,
+        transport_opts: [supported_groups: [:x25519mlkem768, :x25519], verify: :verify_none]
+      ]
+    )
+
+    fake = start_posthog(name)
+    file = "file bytes"
+
+    assert {:ok, %Emails.SendResult{}} = send_with_file(name, file)
+
+    assert_received {:upload_connect_options,
+                     [transport_opts: [supported_groups: [:x25519mlkem768, :x25519]]]}
+
+    sha256 = :crypto.hash(:sha256, file) |> Base.encode16(case: :lower)
+    assert FakePostHog.files(fake) == %{sha256 => file}
+  end
+
+  test "an upload takes the TLS key exchange groups of a custom client", %{test: name} do
+    Application.delete_env(:req, :default_options)
+    start_posthog(name, PostQuantumClient)
+
+    assert {:ok, %Emails.SendResult{}} = send_with_file(name, "file bytes")
+
+    assert_received {:upload_connect_options,
+                     [transport_opts: [supported_groups: [:x25519mlkem768, :x25519]]]}
+  end
+
+  # PostHog's API requests use the groups their client was built with, so an upload must not pick
+  # up groups the app sets later, such as a classical-only list meant for its own requests.
+  test "an upload ignores TLS groups set after the SDK's client was built", %{test: name} do
+    Application.delete_env(:req, :default_options)
+    start_posthog(name)
+
+    Application.put_env(:req, :default_options,
+      connect_options: [transport_opts: [supported_groups: [:x25519]]]
+    )
+
+    assert {:ok, %Emails.SendResult{}} = send_with_file(name, "file bytes")
+    assert_received {:upload_connect_options, nil}
+  end
+end

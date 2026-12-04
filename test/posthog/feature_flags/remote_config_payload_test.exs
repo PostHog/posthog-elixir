@@ -1,5 +1,5 @@
 defmodule PostHog.FeatureFlags.RemoteConfigPayloadTest do
-  use PostHog.Case, async: Version.match?(System.version(), ">= 1.18.0"), group: PostHog
+  use PostHog.Case, async: true, group: PostHog
 
   # A secret key would also start the flag definition loader, whose requests take the mock's
   # expectations.
