@@ -130,8 +130,9 @@ defmodule PostHog.Emails do
   upload doesn't go through a proxy, and it ignores your app's `Req.default_options`, which are
   meant for other requests. The one exception is the TLS key exchange groups that PostHog's
   client was built with from `connect_options: [transport_opts: [supported_groups: groups]]`, so
-  an upload uses the same post-quantum key exchange as PostHog's other requests. If an upload fails, the SDK sends nothing and
-  returns `attachment_upload_failed` with what the storage answered. An upload gets the request timeout
+  an upload uses the same TLS key exchange groups as PostHog's other requests. If an upload
+  fails, the SDK sends nothing and returns `attachment_upload_failed` with what the storage
+  answered. An upload gets the request timeout
   plus ten seconds per MB of the file. It retries network errors and storage answers of HTTP 429,
   500, 502, 503 and 504, as a send retries, honouring `Retry-After`.
 

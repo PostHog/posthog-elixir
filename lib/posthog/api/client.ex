@@ -60,6 +60,39 @@ defmodule PostHog.API.Client do
         defdelegate request(client, method, url, opts), to: PostHog.API.Client
       end
 
+  ### Preferring post-quantum TLS key exchange
+
+  On OTP 28.3 to 28.x, Erlang's `:ssl` offers the post-quantum hybrid `x25519mlkem768` after
+  the classical groups, so servers normally pick a classical one. To prefer it for PostHog's
+  requests only, put it first in the default client's TLS groups. Email attachment uploads use
+  the same groups. It needs OTP built against OpenSSL 3.5 or later. OTP 29 or later prefers it
+  by default.
+
+      defmodule MyApp.PostHogClient do
+        @behaviour PostHog.API.Client
+
+        @impl true
+        def client(api_key, api_host) do
+          default = PostHog.API.Client.client(api_key, api_host)
+
+          custom =
+            Req.merge(default.client,
+              connect_options: [
+                transport_opts: [supported_groups: [:x25519mlkem768, :x25519, :secp256r1]]
+              ]
+            )
+
+          %{default | client: custom}
+        end
+
+        @impl true
+        defdelegate request(client, method, url, opts), to: PostHog.API.Client
+      end
+
+  Setting the groups in `config :req, default_options: [connect_options: ...]` also works, but it
+  changes TLS for every Req request in your app, and Req then raises
+  `cannot set both :finch and :connect_options` for any request that passes `finch:`.
+
   ### Using a different HTTP library
 
   You can skip `Req` entirely and use any HTTP client. The `client` term you return
@@ -170,16 +203,7 @@ defmodule PostHog.API.Client do
   def client(api_key, api_host) do
     # No TLS options on purpose, so Erlang's :ssl picks the key exchange group. OTP 29+ built
     # against OpenSSL 3.5+ prefers the post-quantum hybrid x25519mlkem768, which PostHog's hosts
-    # accept. OTP 28.3+ offers it last, after the classical groups, so servers normally pick a
-    # classical one. Moving it first in Req's default options makes it preferred, for this client
-    # and for email attachment uploads, which reuse its groups. This client is built once when
-    # PostHog starts, so set it in config rather than calling Req.default_options/1 later:
-    #
-    #     config :req,
-    #       default_options: [
-    #         connect_options: [transport_opts: [supported_groups: [:x25519mlkem768, :x25519, :secp256r1]]]
-    #       ]
-    #
+    # accept. OTP 28.3+ offers it last; the moduledoc shows how to prefer it for PostHog only.
     # Pinning supported_groups here would cap users at whatever this SDK knew about.
     client =
       Req.new(

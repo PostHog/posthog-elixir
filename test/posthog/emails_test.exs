@@ -2461,6 +2461,7 @@ defmodule PostHog.EmailsTlsGroupsTest do
 
   alias PostHog.Emails
   alias PostHog.EmailsTest.FakePostHog
+  alias PostHog.EmailsTest.ReqTestClient
 
   defmodule RecordingStorage do
     @moduledoc false
@@ -2469,6 +2470,29 @@ defmodule PostHog.EmailsTlsGroupsTest do
       send(request.options.test_pid, {:upload_connect_options, request.options[:connect_options]})
       Req.Plug.run(request)
     end
+  end
+
+  defmodule PostQuantumClient do
+    @moduledoc false
+    # The wrapper the PostHog.API.Client docs suggest for preferring the hybrid in PostHog only.
+    @behaviour PostHog.API.Client
+
+    alias PostHog.EmailsTest.ReqTestClient
+
+    @impl true
+    def client(api_key, api_host) do
+      default = ReqTestClient.client(api_key, api_host)
+
+      custom =
+        Req.merge(default.client,
+          connect_options: [transport_opts: [supported_groups: [:x25519mlkem768, :x25519]]]
+        )
+
+      %{default | client: custom}
+    end
+
+    @impl true
+    defdelegate request(client, method, url, opts), to: PostHog.API.Client
   end
 
   setup {Req.Test, :verify_on_exit!}
@@ -2484,13 +2508,13 @@ defmodule PostHog.EmailsTlsGroupsTest do
     end)
   end
 
-  defp start_posthog(name) do
+  defp start_posthog(name, api_client_module \\ ReqTestClient) do
     config =
       [
         api_host: "https://us.i.posthog.com",
         api_key: "phc_project_key",
         secret_key: "phs_secret_key",
-        api_client_module: PostHog.EmailsTest.ReqTestClient,
+        api_client_module: api_client_module,
         supervisor_name: name,
         enable_local_evaluation: false
       ]
@@ -2532,6 +2556,16 @@ defmodule PostHog.EmailsTlsGroupsTest do
 
     sha256 = :crypto.hash(:sha256, file) |> Base.encode16(case: :lower)
     assert FakePostHog.files(fake) == %{sha256 => file}
+  end
+
+  test "an upload takes the TLS key exchange groups of a custom client", %{test: name} do
+    Application.delete_env(:req, :default_options)
+    start_posthog(name, PostQuantumClient)
+
+    assert {:ok, %Emails.SendResult{}} = send_with_file(name, "file bytes")
+
+    assert_received {:upload_connect_options,
+                     [transport_opts: [supported_groups: [:x25519mlkem768, :x25519]]]}
   end
 
   # PostHog's API requests use the groups their client was built with, so an upload must not pick
