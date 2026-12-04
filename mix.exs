@@ -1,14 +1,14 @@
 defmodule PostHog.MixProject do
   use Mix.Project
 
-  @version "2.23.4"
+  @version "2.27.1"
   @source_url "https://github.com/posthog/posthog-elixir"
 
   def project do
     [
       app: :posthog,
       version: @version,
-      elixir: "~> 1.17",
+      elixir: "~> 1.18 and >= 1.18.4",
       elixirc_paths: elixirc_paths(Mix.env()),
       start_permanent: Mix.env() == :prod,
       deps: deps(),
@@ -67,7 +67,7 @@ defmodule PostHog.MixProject do
         Integrations: [PostHog.Integrations.Plug, PostHog.Integrations.LLMAnalytics.Req],
         Testing: [PostHog.Test]
       ],
-      skip_code_autolink_to: &String.starts_with?(&1, "Posthog"),
+      skip_code_autolink_to: &(String.starts_with?(&1, "Posthog") or &1 == "PostHog.Sender"),
       before_closing_body_tag: &before_closing_body_tag/1
     ]
   end

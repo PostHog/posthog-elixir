@@ -1,5 +1,5 @@
 defmodule PostHog.FeatureFlags.RemoteConfigPayloadTest do
-  use PostHog.Case, async: Version.match?(System.version(), ">= 1.18.0"), group: PostHog
+  use PostHog.Case, async: true, group: PostHog
 
   # A secret key would also start the flag definition loader, whose requests take the mock's
   # expectations.
@@ -32,7 +32,7 @@ defmodule PostHog.FeatureFlags.RemoteConfigPayloadTest do
 
     expect(PostHog.API.Mock, :client, fn api_key, api_host ->
       default = PostHog.API.Client.client(api_key, api_host)
-      %{default | client: Req.merge(default.client, adapter: adapter)}
+      %{default | client: PostHog.API.FunAdapter.put(default.client, adapter)}
     end)
 
     :ok

@@ -1,6 +1,6 @@
-defmodule Posthog.LLMAnalyticsTest do
+defmodule PostHog.LLMAnalyticsTest do
   use PostHog.Case,
-    async: Version.match?(System.version(), ">= 1.18.0"),
+    async: true,
     group: PostHog
 
   @moduletag config: [supervisor_name: PostHog]

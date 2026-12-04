@@ -62,6 +62,18 @@ defmodule PostHog.Emails do
         distinct_id: "user_123"
       )
 
+  Tag the email for breakdowns and set a header of your own:
+
+      PostHog.Emails.send(
+        to: "user@example.com",
+        template_key: "order-shipped",
+        subject: "Your order shipped",
+        html: rendered_html,
+        headers: %{"X-Entity-Ref-ID" => "order-1234"},
+        tags: %{"plan" => "pro", "flow" => "order-shipped"},
+        distinct_id: "user_123"
+      )
+
   Read what happened to it:
 
       {:ok, %PostHog.Emails.Status{status: status}} = PostHog.Emails.get(message_id)
@@ -153,6 +165,12 @@ defmodule PostHog.Emails do
 
       retry = Enum.filter(results, &(&1.status == "unconfirmed"))
 
+  ## Message categories
+
+  Email sent from code is transactional only. `:category` is deprecated: a send that sets it to
+  anything but `nil` returns an `invalid_form` error and sends nothing. Send marketing email
+  through a PostHog workflow, where opt-outs and unsubscribe links apply.
+
   ## Where requests go
 
   A client on PostHog Cloud sends to its region's app host, `https://us.posthog.com` or
@@ -189,8 +207,11 @@ defmodule PostHog.Emails do
 
   Your app must be able to reach the storage host that PostHog's answer names directly: an
   upload doesn't go through a proxy, and it ignores your app's `Req.default_options`, which are
-  meant for other requests. If an upload fails, the SDK sends nothing and returns
-  `attachment_upload_failed` with what the storage answered. An upload gets the request timeout
+  meant for other requests. The one exception is the TLS key exchange groups that PostHog's
+  client was built with from `connect_options: [transport_opts: [supported_groups: groups]]`, so
+  an upload uses the same TLS key exchange groups as PostHog's other requests. If an upload
+  fails, the SDK sends nothing and returns `attachment_upload_failed` with what the storage
+  answered. An upload gets the request timeout
   plus ten seconds per MB of the file. It retries network errors and storage answers of HTTP 429,
   500, 502, 503 and 504, as a send retries, honouring `Retry-After`.
 
@@ -240,6 +261,8 @@ defmodule PostHog.Emails do
     again with.
   - `batch_unavailable` (409): the project can't send batches yet. Send each email with
     `send/2`.
+  - `marketing_template` (400): the template that `:template_id` names is in a marketing
+    category. PostHog sends only transactional templates.
 
   A send with files can also return:
 
@@ -251,6 +274,15 @@ defmodule PostHog.Emails do
   - `upload_quota_exceeded` (429): the project uploaded as many file bytes as it can today.
     Files PostHog already has don't count.
   - `field_not_accepted`: the project can't send files yet.
+
+  A send with `:headers` or `:tags` can also return:
+
+  - `invalid_header` or `invalid_tag`: PostHog doesn't take a header or tag the send
+    names. The error's message names it when one header or tag is the problem. When PostHog
+    refuses the whole map, such as more than 8 headers or two header names that differ only in
+    case, the message names none.
+  - `sandbox_fields_unsupported`: the send came from PostHog's test sender, which takes neither.
+  - `field_not_accepted`: the project can't send headers or tags yet.
 
   An option the SDK refuses returns an error with an `invalid_*` code, such as
   `invalid_template_id`, and the name `:validation_error`, before any request.
@@ -313,9 +345,12 @@ defmodule PostHog.Emails do
                    :attachments,
                    :sensitive,
                    :tracking,
-                   :capture_engagement
+                   :capture_engagement,
+                   :headers,
+                   :tags
                  ]
   @address_fields [:reply_to, :cc, :bcc]
+  @mapping_fields [:headers, :tags]
 
   @typedoc """
   Options for `send/2`. Pass `:template_id` or `:template_key`, never both.
@@ -375,11 +410,33 @@ defmodule PostHog.Emails do
   - `:capture_engagement` - deprecated: use `tracking: %{engagement: false}` instead. Whether
     PostHog captures the email's engagement events. It still works, but a send can't set both.
     Sent only when you set it.
+  - `:category` - deprecated: email sent from code is transactional only. A send that sets it
+    returns an `invalid_form` error with `:field` `"category"` and sends nothing, on both forms.
+    Send marketing email through a PostHog workflow instead. Never sent to PostHog.
+  - `:headers` - added in 2.26.0. A map of email header names to string values, such as
+    `%{"X-Entity-Ref-ID" => "order-1234"}`, that PostHog puts on the email itself, not on the
+    request to PostHog. PostHog takes at most 8: `In-Reply-To`, `References`,
+    `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id`, and any `X-` header except
+    `X-PostHog-*` and `X-SES-*`. A value is at most 870 ASCII characters with no line breaks;
+    only an `X-` header takes other text, up to 200 UTF-8 bytes. A header PostHog sets itself keeps
+    PostHog's value. PostHog refuses any other header with the error code `invalid_header`.
+  - `:tags` - added in 2.26.0. A map of at most 10 tag names to string values, such as
+    `%{"plan" => "pro"}`, that PostHog adds to the email's events as `$email_tags`: the
+    `$workflows_email_sent`, delivered, opened, clicked and bounced events. Break down by
+    `properties.$email_tags.plan` to compare emails by tag. A name is 1 to 64 letters, digits,
+    `_` or `-`, starting with a letter or digit. A value is 1 to 256 of the same characters.
+    PostHog refuses any other tag with the error code `invalid_tag`.
+
+  The SDK checks only that `:headers` and `:tags` are maps, and sends them as given: PostHog
+  checks the names, values and limits. A template send refuses both, with the error code
+  `invalid_form`. PostHog refuses both from its test sender with
+  `sandbox_fields_unsupported`, and from a PostHog version that doesn't take them yet with
+  `field_not_accepted`.
 
   An option set to `nil` counts as left out, and so does an empty `:reply_to`, `:cc`, `:bcc` or
-  `:attachments` list. A PostHog version that doesn't take a field yet, such as `:attachments`,
-  refuses the send with an error whose `:field` names it, and never drops the field to send the
-  rest.
+  `:attachments` list, and an empty `:headers` or `:tags` map. A PostHog version that doesn't take
+  a field yet, such as `:attachments`, refuses the send with an error whose `:field` names it,
+  and never drops the field to send the rest.
   """
   @type send_option() ::
           {:to, String.t()}
@@ -401,6 +458,9 @@ defmodule PostHog.Emails do
           | {:sensitive, boolean() | nil}
           | {:tracking, tracking() | nil}
           | {:capture_engagement, boolean() | nil}
+          | {:category, String.t() | nil}
+          | {:headers, %{optional(String.t()) => String.t()} | nil}
+          | {:tags, %{optional(String.t()) => String.t()} | nil}
 
   @typedoc """
   Options for `batch/2`. Pass `:template_id` or `:template_key`, never both.
@@ -734,16 +794,18 @@ defmodule PostHog.Emails do
 
   defp prepare_send(_options), do: invalid_options()
 
-  # Options are often built generically, so an empty list counts as left out on both forms.
+  # Options are often built generically, so an empty list or map counts as left out on both forms.
   @doc false
   def left_out?({key, []}) when key in [:attachments | @address_fields], do: true
+  def left_out?({key, value}) when key in @mapping_fields and value == %{}, do: true
   def left_out?({_key, value}), do: is_nil(value)
 
   defp invalid_options,
     do: {:error, Error.new("invalid_form", "send takes a keyword list or a map of options.")}
 
   defp prepare(options) do
-    with :ok <- check_recipient(options),
+    with :ok <- refuse_category(options),
+         :ok <- check_recipient(options),
          {:ok, content} <- content(options),
          {:ok, files} <- attachments(options),
          {:ok, idempotency_key} <- idempotency_key(options),
@@ -828,7 +890,9 @@ defmodule PostHog.Emails do
          :text,
          :from,
          :capture_engagement,
-         :sensitive
+         :sensitive,
+         :headers,
+         :tags
        ])
        |> put_tracking(options)
        |> put_addresses(options)}
@@ -852,8 +916,17 @@ defmodule PostHog.Emails do
   end
 
   defp check_code_fields(options) do
-    with :ok <- check_content(options) do
-      check_sender(options)
+    with :ok <- check_content(options),
+         :ok <- check_sender(options) do
+      check_mappings(options)
+    end
+  end
+
+  # PostHog checks the names and values, so the SDK checks only the shape.
+  defp check_mappings(options) do
+    case Enum.find(@mapping_fields, &(Map.has_key?(options, &1) and not is_map(options[&1]))) do
+      nil -> :ok
+      field -> invalid("invalid_form", "#{field} must be a map of names to strings.", "#{field}")
     end
   end
 
@@ -903,6 +976,21 @@ defmodule PostHog.Emails do
         :ok
     end
   end
+
+  defp refuse_category(options)
+       when is_map_key(options, :category) or is_map_key(options, "category") do
+    {:error,
+     Error.new(
+       "invalid_form",
+       "Email sent from code is transactional only, so no email was sent.",
+       field: "category",
+       why:
+         "PostHog sends email from code as transactional email, which skips marketing opt-outs.",
+       fix: "Send marketing email through a PostHog workflow, where opt-outs apply."
+     )}
+  end
+
+  defp refuse_category(_options), do: :ok
 
   defp not_string?(options, field),
     do: Map.has_key?(options, field) and not is_binary(Map.fetch!(options, field))
@@ -1284,7 +1372,9 @@ defmodule PostHog.Emails do
   # an auth or compress_body set for other requests. The storage gets the bytes and the headers
   # PostHog signed the upload with, nothing else. Without Req's steps it never follows a redirect,
   # so the file goes only to the URL PostHog signed. It reads only the start of the storage's
-  # answer, so a storage that answers without end can't fill the app's memory.
+  # answer, so a storage that answers without end can't fill the app's memory. The one setting it
+  # takes is the TLS key exchange groups of the SDK's own client, so an upload negotiates as
+  # PostHog's other requests do, such as post-quantum key exchange an app on OTP 28.3+ opts in to.
   defp send_upload(connection, upload, content, timeout_ms) do
     request =
       Req.Request.new(
@@ -1292,7 +1382,7 @@ defmodule PostHog.Emails do
         url: upload.url,
         headers: for({name, value} <- upload.headers, do: {String.downcase(name), value}),
         body: content,
-        options: [receive_timeout: timeout_ms]
+        options: [receive_timeout: timeout_ms] ++ upload_connect_options(connection.api_client)
       )
       |> Map.put(:into, &keep_start/2)
       |> with_upload_adapter(connection.upload_adapter)
@@ -1304,6 +1394,19 @@ defmodule PostHog.Emails do
       end
     end)
   end
+
+  # A custom api_client_module may not wrap a Req request, and then has no groups to share.
+  defp upload_connect_options(%{client: %Req.Request{options: options}}) do
+    with connect_options when is_list(connect_options) <- options[:connect_options],
+         transport_opts when is_list(transport_opts) <- connect_options[:transport_opts],
+         {:ok, groups} <- Keyword.fetch(transport_opts, :supported_groups) do
+      [connect_options: [transport_opts: [supported_groups: groups]]]
+    else
+      _ -> []
+    end
+  end
+
+  defp upload_connect_options(_api_client), do: []
 
   defp keep_start({:data, data}, {request, response}) do
     body = response.body <> data

@@ -10,17 +10,14 @@ defmodule PostHog.Handler do
   OpenTelemetry is not required. Missing or unreadable trace context does not
   prevent exception capture.
   """
-  if System.otp_release() |> String.to_integer() >= 27 do
-    @behaviour :logger_handler
-  end
+  @behaviour :logger_handler
 
   alias PostHog.Context
   alias PostHog.ErrorTracking.Sources
 
   @compile {:no_warn_undefined, [:otel_tracer, :otel_span]}
 
-  # credo:disable-for-next-line Credo.Check.Design.TagTODO
-  # TODO: add @impl :logger_handler once we drop support for OTP < 27
+  @impl :logger_handler
   @doc false
   def log(%{meta: %{posthog_skip_capture: true}}, _config), do: :ok
 
@@ -113,8 +110,7 @@ defmodule PostHog.Handler do
     |> Map.merge(properties)
   end
 
-  if Version.match?(System.version(), ">= 1.19.0") and
-       System.otp_release() |> String.to_integer() >= 27 do
+  if Version.match?(System.version(), ">= 1.19.0") do
     # Reports, such as GenServer crash, should be seen as downstream effects of
     # initial exceptions
     defp exceptions(%{meta: %{crash_reason: _}, msg: {:report, _}} = log_event, config) do

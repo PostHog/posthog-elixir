@@ -1,5 +1,63 @@
 # posthog
 
+## 2.27.1 — 2026-12-04
+
+### Patch changes
+
+- [97bb3c3](https://github.com/posthog/posthog-elixir/commit/97bb3c300b50203bdb31b7e73144e5ffe0303cc0) Report Gemini cached prompt tokens in Req LLM analytics while preserving the inclusive input token total. — Thanks @pcbeingused33!
+
+## 2.27.0 — 2026-12-04
+
+### Minor changes
+
+- [32cbbe7](https://github.com/posthog/posthog-elixir/commit/32cbbe7b603f2dbac0f50a69c274c697464c3ab7) Require Erlang/OTP 28.3 or later and Elixir 1.18.4 or later, so every app runs on an `:ssl` that supports the post-quantum hybrid TLS key exchange `x25519mlkem768`, which PostHog's hosts accept. Compiling the SDK on an older OTP now fails with a message naming the minimum. OTP 29 or later prefers `x25519mlkem768` by default. OTP 28.3 or later offers it after the classical groups. To prefer it there for PostHog's requests only, set a custom `api_client_module` that wraps `PostHog.API.Client.client/2` and puts it first with `Req.merge(client, connect_options: [transport_opts: [supported_groups: [:x25519mlkem768, :x25519, :secp256r1]]])`, as the `PostHog.API.Client` docs show. Setting the groups in `config :req, default_options: ...` instead changes TLS for every Req request in your app, and Req then raises `cannot set both :finch and :connect_options` for any request that passes `finch:`. Either way it needs OTP built against OpenSSL 3.5 or later.
+  
+  Email attachment uploads now use the same TLS key exchange groups as PostHog's other requests. Uploads still ignore your app's other `Req.default_options`. — Thanks @marandaneto!
+
+## 2.26.1 — 2026-12-02
+
+### Patch changes
+
+- [c166cad](https://github.com/posthog/posthog-elixir/commit/c166cadc0631f467d5672cae9bd4b43157b87f6c) Deprecate the `:category` option of `PostHog.Emails.send/2`. Code-sent emails are staying strictly transactional, and the server feature flag for categories on code sends is off. The SDK never sends `:category` to PostHog: a send that sets it returns an `invalid_form` error with the field `category` and sends nothing. That error has no `:status_code`, because no request is made, so code that branched on an HTTP 400 from PostHog should match the `invalid_form` code and the `category` field instead. Send marketing email through a PostHog workflow, where opt-outs apply. Sends that leave `:category` out or set it to `nil` work as before. — Thanks @Silthus!
+
+## 2.26.0 — 2026-12-02
+
+### Minor changes
+
+- [12299d8](https://github.com/posthog/posthog-elixir/commit/12299d884f26e56a3300e36da7dd4d328ca5c4e8) `PostHog.Emails.send/2` takes `:headers` and `:tags` on a send with `:template_key`. Headers go on the email itself, and tags come back as `$email_tags` on the email's events. — Thanks @mayteio for your first contribution 🎉!
+
+## 2.25.1 — 2026-12-02
+
+### Patch changes
+
+- [1c34a16](https://github.com/posthog/posthog-elixir/commit/1c34a16fe0442f2421a8a9b4cfd3e158250dab00) Local feature flag evaluation no longer matches a `group` property filter without `group_type_index` in a person-aggregated condition against person properties. The filter is now inconclusive with the `:unsupported_definition` reason, also when its key is listed as known absent, so the flag falls back to remote evaluation. — Thanks @marandaneto!
+
+## 2.25.0 — 2026-12-02
+
+### Minor changes
+
+- [b2d0085](https://github.com/posthog/posthog-elixir/commit/b2d0085e211ef96b0a01bb516b729faa0c742abe) A send with `:template_key` takes a `:category`: the key of one of the project's message categories, such as `"newsletter"`. A marketing category skips recipients who opted out, fills `{{ unsubscribe_url }}` and adds List-Unsubscribe headers. — Thanks @Silthus!
+
+## 2.24.0 — 2026-11-26
+
+### Minor changes
+
+- [8df258f](https://github.com/posthog/posthog-elixir/commit/8df258fba3233dbc3c8d080df9ce7fd0cf26e86c) Feature flag evaluation accepts `:person_property_keys_known_absent` and `:group_property_keys_known_absent` to list property keys the caller knows are absent. Local evaluation resolves `is_not_set`, `is_set` and the other supported operators on those keys without calling `/flags`, and remote requests send the lists so `/flags` gets the same result. A list longer than 1000 keys returns `{:error, %PostHog.Error{}}` without sending a request. — Thanks @marandaneto!
+
+### Patch changes
+
+- [8df258f](https://github.com/posthog/posthog-elixir/commit/8df258fba3233dbc3c8d080df9ce7fd0cf26e86c) Local evaluation now resolves a group-aggregated flag when its group is not passed, as `/flags` does, instead of falling back to `/flags`. Conditions on that group don't match, so a flag with only those conditions returns `false`. This also applies to a flag that another flag depends on. — Thanks @marandaneto!
+- [8df258f](https://github.com/posthog/posthog-elixir/commit/8df258fba3233dbc3c8d080df9ce7fd0cf26e86c) Local evaluation now treats a group key that is not a non-empty string or a number, such as `""`, a boolean, a list or a map, as no group key, as `/flags` does. A flag aggregated on that group type resolves `false` without calling `/flags`, a group condition on it in a person flag is skipped, and such a key no longer buckets the flag or raises when a snapshot is built. — Thanks @marandaneto!
+- [05555f5](https://github.com/posthog/posthog-elixir/commit/05555f57c4e3b96e7b1ea2252225636c19dc6b17) Local feature flag evaluation no longer matches filters of an unsupported type, such as `person_metadata`, against caller-supplied properties with the same key. Those filters are now inconclusive with the `:unsupported_definition` reason, and the flag falls back to remote evaluation unless another filter or condition decides it. — Thanks @marandaneto!
+- [8df258f](https://github.com/posthog/posthog-elixir/commit/8df258fba3233dbc3c8d080df9ce7fd0cf26e86c) Local evaluation of a group-aggregated flag without a usable group key now skips only the conditions on that group, as `/flags` does. A condition with its own person aggregation still runs and can match, directly or as a dependency. A flag with a holdout above 0% falls back to `/flags` in that case, because only `/flags` can decide the holdout. — Thanks @marandaneto!
+
+## 2.23.5 — 2026-11-25
+
+### Patch changes
+
+- [57bc3b6](https://github.com/posthog/posthog-elixir/commit/57bc3b6663ac534f79255f1317fbbf6806d49f7f) LLM analytics events captured by the Req integration now include `$ai_cache_read_input_tokens` and `$ai_cache_creation_input_tokens` for Anthropic and OpenAI-compatible Chat Completions and Responses APIs (along with `$ai_cache_reporting_exclusive: false` for inclusive OpenAI-shaped responses, when input tokens include the cache tokens), so cached input tokens are priced correctly. — Thanks @marandaneto!
+- [57bc3b6](https://github.com/posthog/posthog-elixir/commit/57bc3b6663ac534f79255f1317fbbf6806d49f7f) `PostHog.Sender` no longer crashes with a `FunctionClauseError` when a linked process exits. It ignores normal exits and stops cleanly on abnormal ones, still flushing queued events. — Thanks @marandaneto!
+
 ## 2.23.4 — 2026-11-20
 
 ### Patch changes

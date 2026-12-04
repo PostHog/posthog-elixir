@@ -599,7 +599,13 @@ defmodule PostHog.EmailsTest do
       refute Map.has_key?(sent_body(), "distinct_id")
     end
 
-    for {field, value} <- [subject: "Hi", tracking: false, sensitive: true] do
+    for {field, value} <- [
+          subject: "Hi",
+          tracking: false,
+          sensitive: true,
+          headers: quote(do: %{"X-Entity-Ref-ID" => "order-1234"}),
+          tags: quote(do: %{"plan" => "pro"})
+        ] do
       test "refuses the code form field #{field}", %{name: name} do
         field_name = Atom.to_string(unquote(field))
 
@@ -772,6 +778,47 @@ defmodule PostHog.EmailsTest do
       assert %{"tracking" => true, "capture_engagement" => false} = sent_body()
     end
 
+    test "sends headers and tags as given", %{name: name} do
+      expect_reply(accepted())
+
+      assert {:ok, _} =
+               Emails.send(name,
+                 to: "user@example.com",
+                 template_key: "order-shipped",
+                 subject: "Your order shipped",
+                 text: "On its way",
+                 headers: %{"X-Entity-Ref-ID" => "order-1234"},
+                 tags: %{"plan" => "pro", "flow" => "order-shipped"}
+               )
+
+      assert sent_body() == %{
+               "to" => "user@example.com",
+               "template_key" => "order-shipped",
+               "subject" => "Your order shipped",
+               "text" => "On its way",
+               "headers" => %{"X-Entity-Ref-ID" => "order-1234"},
+               "tags" => %{"plan" => "pro", "flow" => "order-shipped"}
+             }
+    end
+
+    test "leaves out empty or unset headers and tags", %{name: name} do
+      expect_reply(accepted())
+
+      assert {:ok, _} =
+               Emails.send(name,
+                 to: "user@example.com",
+                 template_key: "receipt",
+                 subject: "Your receipt",
+                 text: "Thanks",
+                 headers: %{},
+                 tags: nil
+               )
+
+      body = sent_body()
+      refute Map.has_key?(body, "headers")
+      refute Map.has_key?(body, "tags")
+    end
+
     test "needs html, text or both", %{name: name} do
       assert {:error, %Error{code: "invalid_form", field: "html"}} =
                Emails.send(name, to: "user@example.com", template_key: "receipt", subject: "Hi")
@@ -829,7 +876,9 @@ defmodule PostHog.EmailsTest do
           capture_engagement: "yes",
           sensitive: "yes",
           tracking: "yes",
-          tracking: quote(do: %{clicks: "yes"})
+          tracking: quote(do: %{clicks: "yes"}),
+          headers: "X-Entity-Ref-ID: order-1234",
+          tags: "plan=pro"
         ] do
       test "refuses a #{field} of #{Macro.to_string(value)}", %{name: name} do
         field = unquote(field)
@@ -850,6 +899,69 @@ defmodule PostHog.EmailsTest do
   # What a refused send leaves behind at PostHog: no email and no file.
   defp nothing_sent?(fake),
     do: FakePostHog.messages(fake) == [] and FakePostHog.files(fake) == %{}
+
+  describe "send/2 with a category" do
+    @describetag config: [api_client_module: PostHog.EmailsTest.ReqTestClient]
+
+    setup do
+      %{fake: FakePostHog.start!()}
+    end
+
+    test "refuses any category before a request, on both forms", %{name: name, fake: fake} do
+      code_send = [to: "user@example.com", template_key: "receipt", subject: "Hi", html: "<p/>"]
+      with_file = code_send ++ [attachments: [%{filename: "a.txt", content: "a"}]]
+      template_send = [to: "user@example.com", template_id: @template_id]
+
+      for send <- [code_send, with_file, template_send],
+          category <- [
+            "newsletter",
+            "transactional",
+            "",
+            false,
+            :newsletter,
+            %{key: "newsletter"}
+          ] do
+        assert {:error,
+                %Error{code: "invalid_form", field: "category", name: :validation_error} = error} =
+                 Emails.send(name, send ++ [category: category])
+
+        assert error.message =~ "transactional only"
+        assert error.fix =~ "PostHog workflow"
+        refute error.fix =~ ~r/remove|omit|drop/i
+      end
+
+      for send <- [code_send, template_send] do
+        options = send |> Map.new() |> Map.put("category", "newsletter")
+
+        assert {:error, %Error{code: "invalid_form", field: "category"} = error} =
+                 Emails.send(name, options)
+
+        assert error.message =~ "transactional only"
+        assert error.fix =~ "PostHog workflow"
+        refute error.fix =~ ~r/remove|omit|drop/i
+      end
+
+      for route <- [:uploads, :storage, :send],
+          do: assert(FakePostHog.received(fake, route) == [])
+
+      assert nothing_sent?(fake)
+    end
+
+    test "sends a nil category as before, without the field", %{name: name, fake: fake} do
+      assert {:ok, _} =
+               Emails.send(name,
+                 to: "user@example.com",
+                 template_key: "receipt",
+                 subject: "Hi",
+                 text: "Thanks",
+                 category: nil
+               )
+
+      assert [body] = FakePostHog.received(fake, :send)
+      assert body["template_key"] == "receipt"
+      refute Map.has_key?(body, "category")
+    end
+  end
 
   describe "send/2 with cc and bcc" do
     @describetag config: [api_client_module: PostHog.EmailsTest.ReqTestClient]
@@ -1267,7 +1379,7 @@ defmodule PostHog.EmailsTest do
       assert nothing_sent?(fake)
     end
 
-    test "a template send takes empty lists as left out", %{name: name, fake: fake} do
+    test "a template send takes empty lists and maps as left out", %{name: name, fake: fake} do
       assert {:ok, _} =
                Emails.send(name,
                  to: "user@example.com",
@@ -1275,11 +1387,17 @@ defmodule PostHog.EmailsTest do
                  reply_to: [],
                  cc: [],
                  bcc: [],
-                 attachments: []
+                 attachments: [],
+                 headers: %{},
+                 tags: %{}
                )
 
       assert [{_id, email}] = FakePostHog.messages(fake)
-      refute Enum.any?(["reply_to", "cc", "bcc", "attachments"], &Map.has_key?(email, &1))
+
+      refute Enum.any?(
+               ["reply_to", "cc", "bcc", "attachments", "headers", "tags"],
+               &Map.has_key?(email, &1)
+             )
     end
 
     test "retries an unavailable send with files, and the email goes out once", %{
@@ -1687,13 +1805,13 @@ defmodule PostHog.EmailsTest do
       assert {:error,
               %Error{
                 code: "invalid_form",
-                field: "headers",
-                fix: "Remove headers and send again."
+                field: "metadata",
+                fix: "Remove metadata and send again."
               }} =
                Emails.send(name,
                  to: "user@example.com",
                  template_id: @template_id,
-                 headers: %{"X-Campaign" => "welcome"}
+                 metadata: %{"campaign" => "welcome"}
                )
 
       refute_requested()
@@ -3109,5 +3227,133 @@ defmodule PostHog.EmailsReqDefaultsTest do
     sha256 = :crypto.hash(:sha256, file) |> Base.encode16(case: :lower)
     assert FakePostHog.files(fake) == %{sha256 => file}
     assert [{^id, %{"attachments" => [%{"sha256" => ^sha256}]}}] = FakePostHog.messages(fake)
+  end
+end
+
+defmodule PostHog.EmailsTlsGroupsTest do
+  # Req.default_options is app-wide, so this runs alone, after the async tests.
+  use ExUnit.Case, async: false
+
+  alias PostHog.Emails
+  alias PostHog.EmailsTest.FakePostHog
+  alias PostHog.EmailsTest.ReqTestClient
+
+  defmodule RecordingStorage do
+    @moduledoc false
+    # The test storage, reporting the connect options each upload would open its socket with.
+    def run(request) do
+      send(request.options.test_pid, {:upload_connect_options, request.options[:connect_options]})
+      Req.Plug.run(request)
+    end
+  end
+
+  defmodule PostQuantumClient do
+    @moduledoc false
+    # The wrapper the PostHog.API.Client docs suggest for preferring the hybrid in PostHog only.
+    @behaviour PostHog.API.Client
+
+    alias PostHog.EmailsTest.ReqTestClient
+
+    @impl true
+    def client(api_key, api_host) do
+      default = ReqTestClient.client(api_key, api_host)
+
+      custom =
+        Req.merge(default.client,
+          connect_options: [transport_opts: [supported_groups: [:x25519mlkem768, :x25519]]]
+        )
+
+      %{default | client: custom}
+    end
+
+    @impl true
+    defdelegate request(client, method, url, opts), to: PostHog.API.Client
+  end
+
+  setup {Req.Test, :verify_on_exit!}
+
+  setup do
+    previous = Application.fetch_env(:req, :default_options)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, options} -> Application.put_env(:req, :default_options, options)
+        :error -> Application.delete_env(:req, :default_options)
+      end
+    end)
+  end
+
+  defp start_posthog(name, api_client_module \\ ReqTestClient) do
+    config =
+      [
+        api_host: "https://us.i.posthog.com",
+        api_key: "phc_project_key",
+        secret_key: "phs_secret_key",
+        api_client_module: api_client_module,
+        supervisor_name: name,
+        enable_local_evaluation: false
+      ]
+      |> PostHog.Config.validate!()
+      |> Map.put(
+        :email_upload_adapter,
+        {RecordingStorage, plug: {Req.Test, PostHog.EmailsTest.Storage}, test_pid: self()}
+      )
+
+    start_link_supervised!({PostHog.Supervisor, config})
+    FakePostHog.start!()
+  end
+
+  defp send_with_file(name, file) do
+    Emails.send(name,
+      to: "user@example.com",
+      template_key: "receipt",
+      subject: "Hi",
+      html: "<p/>",
+      attachments: [%{filename: "a.txt", content: file}]
+    )
+  end
+
+  test "an upload takes only the TLS key exchange groups from the SDK's client", %{test: name} do
+    Application.put_env(:req, :default_options,
+      connect_options: [
+        timeout: 1,
+        transport_opts: [supported_groups: [:x25519mlkem768, :x25519], verify: :verify_none]
+      ]
+    )
+
+    fake = start_posthog(name)
+    file = "file bytes"
+
+    assert {:ok, %Emails.SendResult{}} = send_with_file(name, file)
+
+    assert_received {:upload_connect_options,
+                     [transport_opts: [supported_groups: [:x25519mlkem768, :x25519]]]}
+
+    sha256 = :crypto.hash(:sha256, file) |> Base.encode16(case: :lower)
+    assert FakePostHog.files(fake) == %{sha256 => file}
+  end
+
+  test "an upload takes the TLS key exchange groups of a custom client", %{test: name} do
+    Application.delete_env(:req, :default_options)
+    start_posthog(name, PostQuantumClient)
+
+    assert {:ok, %Emails.SendResult{}} = send_with_file(name, "file bytes")
+
+    assert_received {:upload_connect_options,
+                     [transport_opts: [supported_groups: [:x25519mlkem768, :x25519]]]}
+  end
+
+  # PostHog's API requests use the groups their client was built with, so an upload must not pick
+  # up groups the app sets later, such as a classical-only list meant for its own requests.
+  test "an upload ignores TLS groups set after the SDK's client was built", %{test: name} do
+    Application.delete_env(:req, :default_options)
+    start_posthog(name)
+
+    Application.put_env(:req, :default_options,
+      connect_options: [transport_opts: [supported_groups: [:x25519]]]
+    )
+
+    assert {:ok, %Emails.SendResult{}} = send_with_file(name, "file bytes")
+    assert_received {:upload_connect_options, nil}
   end
 end

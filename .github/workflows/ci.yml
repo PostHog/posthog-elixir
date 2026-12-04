@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 env:
-  ELIXIR_VERSION: "1.18.3"
-  OTP_VERSION: "27.3"
+  ELIXIR_VERSION: "1.19.5"
+  OTP_VERSION: "28.3.1"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -24,31 +24,24 @@ jobs:
     # This is a complicated set of strategies, but Elixir has a complicated set of supported versions.
     # See https://hexdocs.pm/elixir/compatibility-and-deprecations.html
     # See https://hexdocs.pm/elixir/compatibility-and-deprecations.html#between-elixir-and-erlang-otp
+    # OTP 28.3 is the SDK's minimum: the first release with post-quantum hybrid TLS key exchange.
     strategy:
       matrix:
-        elixir: ["1.17.x", "1.18.x", "1.19.x", "1.20.x"]
-        otp: ["25.x", "26.x", "27.x", "28.x", "29.x"]
-        exclude:
-          # Elixir 1.17 doesn't support OTP 28+
-          - elixir: "1.17.x"
-            otp: "28.x"
-          - elixir: "1.17.x"
-            otp: "29.x"
-          # Elixir 1.18 doesn't support OTP 28+
+        include:
+          # 1.18.4 is the first Elixir 1.18 release that runs on OTP 28. Hex only builds it for
+          # OTP 27 and earlier, which its changelog says is binary compatible with OTP 28.
+          - elixir: "1.18.4-otp-27"
+            otp: "28.3"
           - elixir: "1.18.x"
             otp: "28.x"
-          - elixir: "1.18.x"
-            otp: "29.x"
-          # Elixir 1.19 doesn't support OTP 25 and OTP 29
           - elixir: "1.19.x"
-            otp: "25.x"
+            otp: "28.3"
           - elixir: "1.19.x"
+            otp: "28.x"
+          - elixir: "1.20.x"
+            otp: "28.x"
+          - elixir: "1.20.x"
             otp: "29.x"
-          # Elixir 1.20 doesn't support OTP <= 25
-          - elixir: "1.20.x"
-            otp: "25.x"
-          - elixir: "1.20.x"
-            otp: "26.x"
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,6 +65,12 @@ jobs:
 
       - name: Install dependencies
         run: mix deps.get
+
+      # Same env as `mix test`, so the test run reuses this build instead of compiling again.
+      - name: Compile with warnings as errors
+        run: mix compile --warnings-as-errors
+        env:
+          MIX_ENV: test
 
       - name: Run tests
         run: mix test
