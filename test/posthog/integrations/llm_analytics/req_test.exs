@@ -719,6 +719,49 @@ defmodule PostHog.Integrations.LLMAnalytics.ReqTest do
            ] = all_captured(@supervisor_name)
   end
 
+  test "captures Gemini generateContent properties without candidatesTokenCount", %{req: req} do
+    Req.Test.expect(@mock_module, fn conn ->
+      Req.Test.json(conn, %{
+        "candidates" => [
+          %{
+            "content" => %{"role" => "model"},
+            "finishReason" => "MAX_TOKENS",
+            "index" => 0
+          }
+        ],
+        "modelVersion" => "gemini-2.5-flash",
+        "responseId" => "ukoeaZ6wG8aM_PUPlbuE-A9",
+        "usageMetadata" => %{
+          "promptTokenCount" => 12,
+          "thoughtsTokenCount" => 31,
+          "totalTokenCount" => 43
+        }
+      })
+    end)
+
+    assert %{status: 200, body: %{}} =
+             Req.post!(req,
+               url:
+                 "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+               path_params: [model: "gemini-2.5-flash"],
+               path_params_style: :curly,
+               json: %{contents: %{parts: [%{text: "Hi"}]}}
+             )
+
+    assert [
+             %{
+               event: "$ai_generation",
+               properties: %{
+                 "$ai_input_tokens": 12,
+                 "$ai_output_tokens": 31,
+                 "$ai_model": "gemini-2.5-flash",
+                 "$ai_provider": "gemini",
+                 "$ai_is_error": false
+               }
+             }
+           ] = all_captured(@supervisor_name)
+  end
+
   test "captures Gemini generateContent properties with tools", %{req: req} do
     Req.Test.expect(@mock_module, fn conn ->
       Req.Test.json(conn, %{
