@@ -1160,23 +1160,30 @@ defmodule PostHog.Integrations.LLMAnalytics.ReqTest do
       assert properties[:"$ai_reasoning_tokens"] == 100
     end
 
-    test "omits reasoning tokens when Anthropic reports no thinking tokens", %{req: req} do
-      Req.Test.expect(@mock_module, fn conn ->
-        Req.Test.json(conn, %{
-          "content" => [],
-          "model" => "claude-haiku-4-5-20251001",
-          "usage" => %{
-            "input_tokens" => 5,
-            "output_tokens" => 7,
-            "output_tokens_details" => %{"thinking_tokens" => nil}
-          }
-        })
-      end)
+    for {label, details} <- [
+          {"nil thinking tokens", %{"output_tokens_details" => %{"thinking_tokens" => nil}}},
+          {"zero thinking tokens", %{"output_tokens_details" => %{"thinking_tokens" => 0}}},
+          {"no output_tokens_details", %{}},
+          {"non-map output_tokens_details", %{"output_tokens_details" => "unexpected"}}
+        ] do
+      @details details
+      test "omits reasoning tokens when Anthropic reports #{label}", %{req: req} do
+        usage = Map.merge(%{"input_tokens" => 5, "output_tokens" => 7}, @details)
 
-      Req.post!(req, url: "https://api.anthropic.com/v1/messages", json: %{messages: []})
+        Req.Test.expect(@mock_module, fn conn ->
+          Req.Test.json(conn, %{
+            "content" => [],
+            "model" => "claude-haiku-4-5-20251001",
+            "usage" => usage
+          })
+        end)
 
-      assert [%{properties: properties}] = all_captured(@supervisor_name)
-      refute Map.has_key?(properties, :"$ai_reasoning_tokens")
+        Req.post!(req, url: "https://api.anthropic.com/v1/messages", json: %{messages: []})
+
+        assert [%{properties: properties}] = all_captured(@supervisor_name)
+        assert properties[:"$ai_output_tokens"] == 7
+        refute Map.has_key?(properties, :"$ai_reasoning_tokens")
+      end
     end
 
     test "captures OpenAI Chat Completions cached tokens", %{req: req} do

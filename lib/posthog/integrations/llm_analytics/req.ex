@@ -375,7 +375,7 @@ defmodule PostHog.Integrations.LLMAnalytics.Req do
     |> successful_response_properties(output, input_tokens, output_tokens)
     |> put_cache_read(usage["cache_read_input_tokens"])
     |> put_cache_creation(usage["cache_creation_input_tokens"])
-    |> put_reasoning_tokens(get_in(usage, ["output_tokens_details", "thinking_tokens"]))
+    |> put_reasoning_tokens(usage["output_tokens_details"])
   end
 
   defp response_properties(%{"error" => error}) do
@@ -420,8 +420,9 @@ defmodule PostHog.Integrations.LLMAnalytics.Req do
 
   defp put_cache_creation(properties, _), do: properties
 
-  defp put_reasoning_tokens(properties, tokens) when is_integer(tokens),
-    do: Map.put(properties, :"$ai_reasoning_tokens", tokens)
+  defp put_reasoning_tokens(properties, %{"thinking_tokens" => tokens})
+       when is_integer(tokens) and tokens > 0,
+       do: Map.put(properties, :"$ai_reasoning_tokens", tokens)
 
   defp put_reasoning_tokens(properties, _), do: properties
 
