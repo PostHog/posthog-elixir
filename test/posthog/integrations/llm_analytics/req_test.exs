@@ -1140,6 +1140,45 @@ defmodule PostHog.Integrations.LLMAnalytics.ReqTest do
       refute Map.has_key?(properties, :"$ai_cache_creation_input_tokens")
     end
 
+    test "captures Anthropic thinking tokens as reasoning tokens", %{req: req} do
+      Req.Test.expect(@mock_module, fn conn ->
+        Req.Test.json(conn, %{
+          "content" => [%{"type" => "thinking", "thinking" => "..."}],
+          "model" => "claude-sonnet-4-5",
+          "usage" => %{
+            "input_tokens" => 5,
+            "output_tokens" => 120,
+            "output_tokens_details" => %{"thinking_tokens" => 100}
+          }
+        })
+      end)
+
+      Req.post!(req, url: "https://api.anthropic.com/v1/messages", json: %{messages: []})
+
+      assert [%{properties: properties}] = all_captured(@supervisor_name)
+      assert properties[:"$ai_output_tokens"] == 120
+      assert properties[:"$ai_reasoning_tokens"] == 100
+    end
+
+    test "omits reasoning tokens when Anthropic reports no thinking tokens", %{req: req} do
+      Req.Test.expect(@mock_module, fn conn ->
+        Req.Test.json(conn, %{
+          "content" => [],
+          "model" => "claude-haiku-4-5-20251001",
+          "usage" => %{
+            "input_tokens" => 5,
+            "output_tokens" => 7,
+            "output_tokens_details" => %{"thinking_tokens" => nil}
+          }
+        })
+      end)
+
+      Req.post!(req, url: "https://api.anthropic.com/v1/messages", json: %{messages: []})
+
+      assert [%{properties: properties}] = all_captured(@supervisor_name)
+      refute Map.has_key?(properties, :"$ai_reasoning_tokens")
+    end
+
     test "captures OpenAI Chat Completions cached tokens", %{req: req} do
       Req.Test.expect(@mock_module, fn conn ->
         Req.Test.json(conn, %{
