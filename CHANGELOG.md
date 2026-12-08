@@ -1,5 +1,11 @@
 # posthog
 
+## 2.28.1 — 2026-12-08
+
+### Patch changes
+
+- [c0f7ec9](https://github.com/posthog/posthog-elixir/commit/c0f7ec9cf39dbb49ce9604141d0fac56f35294a9) Report Anthropic thinking tokens as `$ai_reasoning_tokens` in Req LLM analytics. — Thanks @ioannisj!
+
 ## 2.28.0 — 2026-12-04
 
 ### Minor changes
