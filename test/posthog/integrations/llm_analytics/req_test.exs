@@ -1140,6 +1140,52 @@ defmodule PostHog.Integrations.LLMAnalytics.ReqTest do
       refute Map.has_key?(properties, :"$ai_cache_creation_input_tokens")
     end
 
+    test "captures Anthropic thinking tokens as reasoning tokens", %{req: req} do
+      Req.Test.expect(@mock_module, fn conn ->
+        Req.Test.json(conn, %{
+          "content" => [%{"type" => "thinking", "thinking" => "..."}],
+          "model" => "claude-sonnet-4-5",
+          "usage" => %{
+            "input_tokens" => 5,
+            "output_tokens" => 120,
+            "output_tokens_details" => %{"thinking_tokens" => 100}
+          }
+        })
+      end)
+
+      Req.post!(req, url: "https://api.anthropic.com/v1/messages", json: %{messages: []})
+
+      assert [%{properties: properties}] = all_captured(@supervisor_name)
+      assert properties[:"$ai_output_tokens"] == 120
+      assert properties[:"$ai_reasoning_tokens"] == 100
+    end
+
+    for {label, details} <- [
+          {"nil thinking tokens", %{"output_tokens_details" => %{"thinking_tokens" => nil}}},
+          {"zero thinking tokens", %{"output_tokens_details" => %{"thinking_tokens" => 0}}},
+          {"no output_tokens_details", %{}},
+          {"non-map output_tokens_details", %{"output_tokens_details" => "unexpected"}}
+        ] do
+      @details details
+      test "omits reasoning tokens when Anthropic reports #{label}", %{req: req} do
+        usage = Map.merge(%{"input_tokens" => 5, "output_tokens" => 7}, @details)
+
+        Req.Test.expect(@mock_module, fn conn ->
+          Req.Test.json(conn, %{
+            "content" => [],
+            "model" => "claude-haiku-4-5-20251001",
+            "usage" => usage
+          })
+        end)
+
+        Req.post!(req, url: "https://api.anthropic.com/v1/messages", json: %{messages: []})
+
+        assert [%{properties: properties}] = all_captured(@supervisor_name)
+        assert properties[:"$ai_output_tokens"] == 7
+        refute Map.has_key?(properties, :"$ai_reasoning_tokens")
+      end
+    end
+
     test "captures OpenAI Chat Completions cached tokens", %{req: req} do
       Req.Test.expect(@mock_module, fn conn ->
         Req.Test.json(conn, %{

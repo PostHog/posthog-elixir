@@ -375,6 +375,7 @@ defmodule PostHog.Integrations.LLMAnalytics.Req do
     |> successful_response_properties(output, input_tokens, output_tokens)
     |> put_cache_read(usage["cache_read_input_tokens"])
     |> put_cache_creation(usage["cache_creation_input_tokens"])
+    |> put_reasoning_tokens(usage["output_tokens_details"])
   end
 
   defp response_properties(%{"error" => error}) do
@@ -418,6 +419,12 @@ defmodule PostHog.Integrations.LLMAnalytics.Req do
     do: Map.put(properties, :"$ai_cache_creation_input_tokens", tokens)
 
   defp put_cache_creation(properties, _), do: properties
+
+  defp put_reasoning_tokens(properties, %{"thinking_tokens" => tokens})
+       when is_integer(tokens) and tokens > 0,
+       do: Map.put(properties, :"$ai_reasoning_tokens", tokens)
+
+  defp put_reasoning_tokens(properties, _), do: properties
 
   defp gemini_url_context?(candidates) when is_list(candidates) do
     Enum.any?(candidates, &(is_map(&1) and is_map(Map.get(&1, "urlContextMetadata"))))
