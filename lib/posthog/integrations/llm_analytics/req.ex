@@ -322,6 +322,7 @@ defmodule PostHog.Integrations.LLMAnalytics.Req do
     model
     |> successful_response_properties(output, input_tokens, output_tokens)
     |> put_openai_cache(usage["input_tokens_details"])
+    |> put_openai_reasoning_tokens(usage["output_tokens_details"])
     |> Map.merge(%{"$ai_tools": tools, "$ai_temperature": temperature})
   end
 
@@ -335,6 +336,7 @@ defmodule PostHog.Integrations.LLMAnalytics.Req do
     model
     |> successful_response_properties(output, input_tokens, output_tokens)
     |> put_openai_cache(usage["prompt_tokens_details"])
+    |> put_openai_reasoning_tokens(usage["completion_tokens_details"])
   end
 
   # Gemini generateContent
@@ -424,7 +426,19 @@ defmodule PostHog.Integrations.LLMAnalytics.Req do
        when is_integer(tokens) and tokens > 0,
        do: Map.put(properties, :"$ai_reasoning_tokens", tokens)
 
+  defp put_reasoning_tokens(properties, %{"reasoning_tokens" => tokens})
+       when is_integer(tokens) and tokens > 0,
+       do: Map.put(properties, :"$ai_reasoning_tokens", tokens)
+
   defp put_reasoning_tokens(properties, _), do: properties
+
+  # PostHog adds reasoning tokens to output tokens when pricing Gemini models,
+  # but OpenAI-compatible gateways can already include them in output tokens.
+  defp put_openai_reasoning_tokens(%{"$ai_model": model} = properties, details) do
+    if is_binary(model) and String.contains?(String.downcase(model), "gemini"),
+      do: properties,
+      else: put_reasoning_tokens(properties, details)
+  end
 
   defp gemini_url_context?(candidates) when is_list(candidates) do
     Enum.any?(candidates, &(is_map(&1) and is_map(Map.get(&1, "urlContextMetadata"))))
