@@ -463,6 +463,17 @@ defmodule PostHog.Integrations.LLMAnalytics.Req do
     if redacted == fields, do: struct, else: redacted
   end
 
+  # A fragment is already-encoded JSON that capture sends as it is, so it is decoded to be redacted. One that cannot be
+  # decoded is replaced by an empty map, because its credentials cannot be found.
+  defp redact_fragment(fragment, redact) do
+    decoded = fragment |> Jason.encode!() |> Jason.decode!()
+    redacted = redact.(decoded)
+    if redacted == decoded, do: fragment, else: redacted
+  rescue
+    _ -> %{}
+  end
+
+  defp redact_tool(%Jason.Fragment{} = tool), do: redact_fragment(tool, &redact_tool/1)
   defp redact_tool(%_{} = tool), do: redact_struct(tool, &redact_tool/1)
 
   defp redact_tool(tool) when is_map(tool) do
@@ -504,6 +515,9 @@ defmodule PostHog.Integrations.LLMAnalytics.Req do
         else: {key, redact_gemini_keys(value)}
     end)
   end
+
+  defp redact_gemini_keys(%Jason.Fragment{} = value),
+    do: redact_fragment(value, &redact_gemini_keys/1)
 
   defp redact_gemini_keys(%_{} = value), do: redact_struct(value, &redact_gemini_keys/1)
 

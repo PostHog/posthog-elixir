@@ -473,16 +473,37 @@ defmodule PostHog.Integrations.LLMAnalytics.ReqTest do
            ]
   end
 
-  test "captures a pre-encoded tool fragment as it is", %{req: req} do
+  test "redacts credentials in pre-encoded tool fragments", %{req: req} do
     Req.Test.expect(@mock_module, &Req.Test.json(&1, %{}))
-    fragment = Jason.Fragment.new(~s({"type":"function","name":"lookup"}))
+    function = Jason.Fragment.new(~s({"type":"function","name":"lookup"}))
+
+    mcp =
+      Jason.Fragment.new(
+        ~s({"type":"mcp","server_label":"deploys","authorization":"test-oauth-token"})
+      )
+
+    gemini =
+      Jason.Fragment.new(
+        ~s({"mcpServers":[{"name":"deploys","headers":{"Authorization":"Bearer test-header-token"}}]})
+      )
 
     Req.post!(req,
       url: "https://api.openai.com/v1/responses",
-      json: %{model: "gpt-5", input: "Hello", tools: [fragment]}
+      json: %{model: "gpt-5", input: "Hello", tools: [function, mcp, gemini]}
     )
 
-    assert [%{properties: %{"$ai_tools": [^fragment]}}] = all_captured(@supervisor_name)
+    assert [%{properties: %{"$ai_tools": [^function, redacted_mcp, redacted_gemini]}}] =
+             all_captured(@supervisor_name)
+
+    assert redacted_mcp == %{
+             "type" => "mcp",
+             "server_label" => "deploys",
+             "authorization" => "[REDACTED]"
+           }
+
+    assert redacted_gemini == %{
+             "mcpServers" => [%{"name" => "deploys", "headers" => "[REDACTED]"}]
+           }
   end
 
   test "redacts MCP tool credentials from struct tool entries", %{req: req} do
