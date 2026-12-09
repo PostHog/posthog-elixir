@@ -2,6 +2,8 @@ defmodule PostHog.Integrations.LLMAnalytics.ReqTest do
   use PostHog.Case, async: true
 
   alias PostHog.LLMAnalytics
+  alias PostHog.Test.LLMAnalyticsStructs.McpServer
+  alias PostHog.Test.LLMAnalyticsStructs.McpToolConfig
 
   @supervisor_name __MODULE__
   @mock_module LLMock
@@ -408,6 +410,149 @@ defmodule PostHog.Integrations.LLMAnalytics.ReqTest do
            ] = all_captured(@supervisor_name)
   end
 
+  test "redacts MCP tool credentials from request tools", %{req: req} do
+    Req.Test.expect(@mock_module, &Req.Test.json(&1, %{}))
+
+    Req.post!(req,
+      url: "https://api.openai.com/v1/responses",
+      json: %{
+        model: "gpt-5",
+        input: "Hello",
+        tools: [
+          %{
+            type: "mcp",
+            server_label: "deploys",
+            server_url: "https://mcp.example.com/sse",
+            headers: %{"Authorization" => "Bearer test-header-token"},
+            authorization: "test-oauth-token"
+          },
+          %{
+            type: "mcp",
+            server_label: "docs",
+            server_url: "https://docs.example.com/mcp",
+            authorization: nil
+          },
+          %{
+            type: "function",
+            name: "get_weather",
+            parameters: %{type: "object", properties: %{authorization: %{type: "string"}}}
+          },
+          %{type: "mcp_server", name: "search", headers: %{"X-Api-Key" => "test-key"}},
+          %{type: :mcp, server_label: "atom", authorization: "test-oauth-token"},
+          %{type: 7},
+          "not-a-map"
+        ]
+      }
+    )
+
+    assert [%{properties: %{"$ai_tools": tools}}] = all_captured(@supervisor_name)
+
+    assert tools == [
+             %{
+               type: "mcp",
+               server_label: "deploys",
+               server_url: "https://mcp.example.com/sse",
+               headers: "[REDACTED]",
+               authorization: "[REDACTED]"
+             },
+             %{
+               type: "mcp",
+               server_label: "docs",
+               server_url: "https://docs.example.com/mcp",
+               authorization: nil
+             },
+             %{
+               type: "function",
+               name: "get_weather",
+               parameters: %{type: "object", properties: %{authorization: %{type: "string"}}}
+             },
+             %{type: "mcp_server", name: "search", headers: "[REDACTED]"},
+             %{type: :mcp, server_label: "atom", authorization: "[REDACTED]"},
+             %{type: 7},
+             "not-a-map"
+           ]
+  end
+
+  test "redacts credentials in pre-encoded tool fragments", %{req: req} do
+    Req.Test.expect(@mock_module, &Req.Test.json(&1, %{}))
+    function = Jason.Fragment.new(~s({"type":"function","name":"lookup"}))
+
+    mcp =
+      Jason.Fragment.new(
+        ~s({"type":"mcp","server_label":"deploys","authorization":"test-oauth-token"})
+      )
+
+    gemini =
+      Jason.Fragment.new(
+        ~s({"mcpServers":[{"name":"deploys","headers":{"Authorization":"Bearer test-header-token"}}]})
+      )
+
+    Req.post!(req,
+      url: "https://api.openai.com/v1/responses",
+      json: %{model: "gpt-5", input: "Hello", tools: [function, mcp, gemini]}
+    )
+
+    assert [%{properties: %{"$ai_tools": [^function, redacted_mcp, redacted_gemini]}}] =
+             all_captured(@supervisor_name)
+
+    assert redacted_mcp == %{
+             "type" => "mcp",
+             "server_label" => "deploys",
+             "authorization" => "[REDACTED]"
+           }
+
+    assert redacted_gemini == %{
+             "mcpServers" => [%{"name" => "deploys", "headers" => "[REDACTED]"}]
+           }
+  end
+
+  test "redacts MCP tool credentials from struct tool entries", %{req: req} do
+    Req.Test.expect(@mock_module, &Req.Test.json(&1, %{}))
+    tool = %McpToolConfig{type: "mcp", server_label: "deploys", authorization: "test-oauth-token"}
+
+    assert %{status: 200} =
+             Req.post!(req,
+               url: "https://api.openai.com/v1/responses",
+               json: %{model: "gpt-5", input: "Hello", tools: [tool]}
+             )
+
+    assert [%{properties: %{"$ai_tools": [captured]}}] = all_captured(@supervisor_name)
+    assert captured == %{type: "mcp", server_label: "deploys", authorization: "[REDACTED]"}
+  end
+
+  test "redacts MCP tool credentials from tools echoed in an OpenAI Responses reply", %{req: req} do
+    Req.Test.expect(@mock_module, fn conn ->
+      Req.Test.json(conn, %{
+        "model" => "gpt-5",
+        "output" => [],
+        "usage" => %{"input_tokens" => 5, "output_tokens" => 3},
+        "temperature" => 1.0,
+        "tools" => [
+          %{
+            "type" => "mcp",
+            "server_label" => "deploys",
+            "headers" => %{"Authorization" => "Bearer test-header-token"},
+            "authorization" => "test-oauth-token"
+          }
+        ]
+      })
+    end)
+
+    Req.post!(req,
+      url: "https://api.openai.com/v1/responses",
+      json: %{model: "gpt-5", input: "Hello"}
+    )
+
+    assert [%{properties: %{"$ai_tools": [tool]}}] = all_captured(@supervisor_name)
+
+    assert tool == %{
+             "type" => "mcp",
+             "server_label" => "deploys",
+             "headers" => "[REDACTED]",
+             "authorization" => "[REDACTED]"
+           }
+  end
+
   test "captures OpenAI Chat Completions properties", %{req: req} do
     Req.Test.expect(@mock_module, fn conn ->
       Req.Test.json(conn, %{
@@ -760,6 +905,109 @@ defmodule PostHog.Integrations.LLMAnalytics.ReqTest do
                }
              }
            ] = all_captured(@supervisor_name)
+  end
+
+  test "redacts credentials in structs nested in Gemini tool configs", %{req: req} do
+    Req.Test.expect(@mock_module, &Req.Test.json(&1, %{}))
+
+    server = %McpServer{
+      name: "deploys",
+      headers: %{"Authorization" => "Bearer test-header-token"}
+    }
+
+    Req.post!(req,
+      url:
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+      json: %{
+        "contents" => [%{"parts" => [%{"text" => "Hello"}]}],
+        "tools" => [%{"mcpServers" => [server]}]
+      }
+    )
+
+    assert [%{properties: %{"$ai_tools": [%{"mcpServers" => [captured]}]}}] =
+             all_captured(@supervisor_name)
+
+    assert captured == %{name: "deploys", headers: "[REDACTED]"}
+  end
+
+  test "redacts credentials in Gemini tool configs", %{req: req} do
+    Req.Test.expect(@mock_module, &Req.Test.json(&1, %{}))
+
+    declarations = %{
+      "functionDeclarations" => [
+        %{
+          "name" => "lookup",
+          "parameters" => %{
+            "type" => "object",
+            "properties" => %{"apiKey" => %{"type" => "string"}}
+          }
+        }
+      ]
+    }
+
+    Req.post!(req,
+      url:
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+      json: %{
+        "contents" => [%{"parts" => [%{"text" => "Hello"}]}],
+        "tools" => [
+          declarations,
+          Map.put(declarations, "googleSearch", %{}),
+          %{
+            "retrieval" => %{
+              "externalApi" => %{
+                "endpoint" => "https://search.example.com",
+                "apiAuth" => %{"apiKeyConfig" => %{"apiKeyString" => "test-api-key"}}
+              }
+            }
+          },
+          %{
+            "mcpServers" => [
+              %{
+                "name" => "deploys",
+                "streamableHttpTransport" => %{
+                  "url" => "https://mcp.example.com",
+                  "headers" => %{"Authorization" => "Bearer test-header-token"}
+                }
+              }
+            ]
+          },
+          %{
+            "googleMaps" => %{
+              "auth_config" => %{"api_key" => "test-maps-key"},
+              "enableWidget" => true
+            }
+          }
+        ]
+      }
+    )
+
+    assert [%{properties: %{"$ai_tools": tools}}] = all_captured(@supervisor_name)
+
+    assert tools == [
+             declarations,
+             Map.put(declarations, "googleSearch", %{}),
+             %{
+               "retrieval" => %{
+                 "externalApi" => %{
+                   "endpoint" => "https://search.example.com",
+                   "apiAuth" => "[REDACTED]"
+                 }
+               }
+             },
+             %{
+               "mcpServers" => [
+                 %{
+                   "name" => "deploys",
+                   "streamableHttpTransport" => %{
+                     "url" => "https://mcp.example.com",
+                     "headers" => "[REDACTED]"
+                   }
+                 }
+               ]
+             },
+             %{"googleMaps" => %{"auth_config" => "[REDACTED]", "enableWidget" => true}}
+           ]
   end
 
   test "captures Gemini generateContent properties with tools", %{req: req} do
@@ -1181,6 +1429,52 @@ defmodule PostHog.Integrations.LLMAnalytics.ReqTest do
       assert [%{properties: properties}] = all_captured(@supervisor_name)
       refute Map.has_key?(properties, :"$ai_cache_read_input_tokens")
       refute Map.has_key?(properties, :"$ai_cache_creation_input_tokens")
+    end
+
+    test "captures Anthropic thinking tokens as reasoning tokens", %{req: req} do
+      Req.Test.expect(@mock_module, fn conn ->
+        Req.Test.json(conn, %{
+          "content" => [%{"type" => "thinking", "thinking" => "..."}],
+          "model" => "claude-sonnet-4-5",
+          "usage" => %{
+            "input_tokens" => 5,
+            "output_tokens" => 120,
+            "output_tokens_details" => %{"thinking_tokens" => 100}
+          }
+        })
+      end)
+
+      Req.post!(req, url: "https://api.anthropic.com/v1/messages", json: %{messages: []})
+
+      assert [%{properties: properties}] = all_captured(@supervisor_name)
+      assert properties[:"$ai_output_tokens"] == 120
+      assert properties[:"$ai_reasoning_tokens"] == 100
+    end
+
+    for {label, details} <- [
+          {"nil thinking tokens", %{"output_tokens_details" => %{"thinking_tokens" => nil}}},
+          {"zero thinking tokens", %{"output_tokens_details" => %{"thinking_tokens" => 0}}},
+          {"no output_tokens_details", %{}},
+          {"non-map output_tokens_details", %{"output_tokens_details" => "unexpected"}}
+        ] do
+      @details details
+      test "omits reasoning tokens when Anthropic reports #{label}", %{req: req} do
+        usage = Map.merge(%{"input_tokens" => 5, "output_tokens" => 7}, @details)
+
+        Req.Test.expect(@mock_module, fn conn ->
+          Req.Test.json(conn, %{
+            "content" => [],
+            "model" => "claude-haiku-4-5-20251001",
+            "usage" => usage
+          })
+        end)
+
+        Req.post!(req, url: "https://api.anthropic.com/v1/messages", json: %{messages: []})
+
+        assert [%{properties: properties}] = all_captured(@supervisor_name)
+        assert properties[:"$ai_output_tokens"] == 7
+        refute Map.has_key?(properties, :"$ai_reasoning_tokens")
+      end
     end
 
     test "captures OpenAI Chat Completions cached tokens", %{req: req} do

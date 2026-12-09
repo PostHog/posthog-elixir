@@ -164,7 +164,12 @@ defmodule PostHog.Integrations.LLMAnalytics.Req do
 
   defp capture_generation({request, response_or_exception}) do
     supervisor = request.options[:posthog_supervisor] || PostHog
-    properties = Req.Request.get_private(request, @properties_key, %{})
+
+    properties =
+      request
+      |> Req.Request.get_private(@properties_key, %{})
+      |> redact_tools()
+
     span = LLMAnalytics.pop_span(supervisor)
     context = PostHog.get_event_context(supervisor, "$ai_generation")
 
@@ -374,6 +379,7 @@ defmodule PostHog.Integrations.LLMAnalytics.Req do
     |> successful_response_properties(output, input_tokens, output_tokens)
     |> put_cache_read(usage["cache_read_input_tokens"])
     |> put_cache_creation(usage["cache_creation_input_tokens"])
+    |> put_reasoning_tokens(usage["output_tokens_details"])
   end
 
   defp response_properties(%{"error" => error}) do
@@ -418,6 +424,12 @@ defmodule PostHog.Integrations.LLMAnalytics.Req do
 
   defp put_cache_creation(properties, _), do: properties
 
+  defp put_reasoning_tokens(properties, %{"thinking_tokens" => tokens})
+       when is_integer(tokens) and tokens > 0,
+       do: Map.put(properties, :"$ai_reasoning_tokens", tokens)
+
+  defp put_reasoning_tokens(properties, _), do: properties
+
   defp gemini_url_context?(candidates) when is_list(candidates) do
     Enum.any?(candidates, &(is_map(&1) and is_map(Map.get(&1, "urlContextMetadata"))))
   end
@@ -433,6 +445,96 @@ defmodule PostHog.Integrations.LLMAnalytics.Req do
       "$ai_is_error": false
     }
   end
+
+  defp redact_tools(%{"$ai_tools": tools} = properties),
+    do: %{properties | "$ai_tools": redact_tool_credentials(tools)}
+
+  defp redact_tools(properties), do: properties
+
+  defp redact_tool_credentials(tools) when is_list(tools), do: Enum.map(tools, &redact_tool/1)
+  defp redact_tool_credentials(tools), do: tools
+
+  # Capture encodes a struct as its fields, so a struct is redacted as a map. One with nothing to redact is kept as it
+  # is, because the encoder treats some structs, such as Jason.Fragment and dates, differently from their fields.
+  defp redact_struct(struct, redact) do
+    fields = Map.from_struct(struct)
+    redacted = redact.(fields)
+    if redacted == fields, do: struct, else: redacted
+  end
+
+  # A fragment is already-encoded JSON that capture sends as it is, so it is decoded to be redacted. One that cannot be
+  # decoded is replaced by an empty map, because its credentials cannot be found.
+  defp redact_fragment(fragment, redact) do
+    decoded = fragment |> Jason.encode!() |> Jason.decode!()
+    redacted = redact.(decoded)
+    if redacted == decoded, do: fragment, else: redacted
+  rescue
+    _ -> %{}
+  end
+
+  defp redact_tool(%Jason.Fragment{} = tool), do: redact_fragment(tool, &redact_tool/1)
+  defp redact_tool(%_{} = tool), do: redact_struct(tool, &redact_tool/1)
+
+  defp redact_tool(tool) when is_map(tool) do
+    cond do
+      mcp_tool?(tool) -> redact_mcp_credentials(tool)
+      gemini_tool?(tool) -> redact_gemini_credentials(tool)
+      true -> tool
+    end
+  end
+
+  defp redact_tool(tool), do: tool
+
+  defp mcp_tool?(tool) do
+    case Map.get(tool, "type") || Map.get(tool, :type) do
+      type when is_binary(type) or is_atom(type) -> to_string(type) in ["mcp", "mcp_server"]
+      _ -> false
+    end
+  end
+
+  defp redact_mcp_credentials(tool) do
+    Map.new(tool, fn {key, value} ->
+      if value != nil and normalize_key(key) in ["headers", "authorization"],
+        do: {key, "[REDACTED]"},
+        else: {key, value}
+    end)
+  end
+
+  @gemini_tool_fields ~w(codeexecution computeruse enterprisewebsearch exaaisearch filesearch googlemaps googlesearch googlesearchretrieval mcpservers parallelaisearch retrieval urlcontext)
+  @gemini_credential_keys ~w(apikey apiauth authconfig headers)
+
+  defp gemini_tool?(tool),
+    do: Enum.any?(Map.keys(tool), &(normalize_key(&1) in @gemini_tool_fields))
+
+  # Function declarations are the caller's own parameter schemas, which may name a parameter `apiKey`.
+  defp redact_gemini_credentials(tool) do
+    Map.new(tool, fn {key, value} ->
+      if normalize_key(key) == "functiondeclarations",
+        do: {key, value},
+        else: {key, redact_gemini_keys(value)}
+    end)
+  end
+
+  defp redact_gemini_keys(%Jason.Fragment{} = value),
+    do: redact_fragment(value, &redact_gemini_keys/1)
+
+  defp redact_gemini_keys(%_{} = value), do: redact_struct(value, &redact_gemini_keys/1)
+
+  defp redact_gemini_keys(value) when is_map(value) do
+    Map.new(value, fn {key, item} ->
+      if item != nil and normalize_key(key) in @gemini_credential_keys,
+        do: {key, "[REDACTED]"},
+        else: {key, redact_gemini_keys(item)}
+    end)
+  end
+
+  defp redact_gemini_keys(value) when is_list(value), do: Enum.map(value, &redact_gemini_keys/1)
+  defp redact_gemini_keys(value), do: value
+
+  defp normalize_key(key) when is_atom(key) or is_binary(key),
+    do: key |> to_string() |> String.downcase() |> String.replace(~r/[-_\s]/, "")
+
+  defp normalize_key(_), do: ""
 
   defp atom_or_string_key(key) do
     fn :get, data, next ->

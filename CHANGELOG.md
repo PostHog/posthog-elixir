@@ -1,5 +1,23 @@
 # posthog
 
+## 2.28.3 — 2026-12-09
+
+### Patch changes
+
+- [267a3ce](https://github.com/posthog/posthog-elixir/commit/267a3cedc68d108fe34250592a823a4fbb5df8e2) Replace tool credentials with `[REDACTED]` in the `$ai_tools` that Req LLM analytics captures: the `headers` and `authorization` of MCP tools, and the API keys, auth configs and headers inside Gemini tool configs. Function declarations, other tool fields and the request itself are unchanged. — Thanks @carlos-marchal-ph for your first contribution 🎉!
+
+## 2.28.2 — 2026-12-09
+
+### Patch changes
+
+- [bc504f5](https://github.com/posthog/posthog-elixir/commit/bc504f53f2a85193f5f39f2e61cadc341816c9b7) Require mint 1.10.2 or later, the HTTP client underneath Req and Finch. Older versions have known security issues where a malicious server can exhaust memory or make a response parse differently than intended. Req is unchanged, and mint is shared with the rest of your app, so this also covers your app's other Req and Finch requests. If your lock file pins an older mint, compiling fails with a requirement mismatch. Run `mix deps.update mint` instead of setting `override: true`. — Thanks @marandaneto!
+
+## 2.28.1 — 2026-12-08
+
+### Patch changes
+
+- [c0f7ec9](https://github.com/posthog/posthog-elixir/commit/c0f7ec9cf39dbb49ce9604141d0fac56f35294a9) Report Anthropic thinking tokens as `$ai_reasoning_tokens` in Req LLM analytics. — Thanks @ioannisj!
+
 ## 2.28.0 — 2026-12-04
 
 ### Minor changes
