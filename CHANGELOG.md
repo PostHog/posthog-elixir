@@ -1,5 +1,11 @@
 # posthog
 
+## 2.28.3 — 2026-12-09
+
+### Patch changes
+
+- [267a3ce](https://github.com/posthog/posthog-elixir/commit/267a3cedc68d108fe34250592a823a4fbb5df8e2) Replace tool credentials with `[REDACTED]` in the `$ai_tools` that Req LLM analytics captures: the `headers` and `authorization` of MCP tools, and the API keys, auth configs and headers inside Gemini tool configs. Function declarations, other tool fields and the request itself are unchanged. — Thanks @carlos-marchal-ph for your first contribution 🎉!
+
 ## 2.28.2 — 2026-12-09
 
 ### Patch changes
