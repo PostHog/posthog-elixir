@@ -76,6 +76,8 @@ defmodule PostHog.MixProject do
     [
       {:nimble_options, "~> 1.1"},
       {:req, ">= 0.6.1 and < 1.0.0"},
+      # Req reaches mint through finch, whose requirement still allows versions with known CVEs.
+      {:mint, ">= 1.10.2", optional: true},
       {:logger_json, "~> 7.0"},
       {:nimble_ownership, "~> 1.0"},
       {:uuid_v7, "~> 0.6"},
