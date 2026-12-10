@@ -100,13 +100,14 @@ jobs:
         with:
           client-id: ${{ secrets.GH_APP_POSTHOG_ELIXIR_RELEASER_APP_ID }}
           private-key: ${{ secrets.GH_APP_POSTHOG_ELIXIR_RELEASER_PRIVATE_KEY }}
+          permission-contents: write
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           fetch-depth: 0
-          token: ${{ steps.releaser.outputs.token }}
+          persist-credentials: false
 
       - name: Set up Elixir
         uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
@@ -125,11 +126,11 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/sampo
-          key: sampo-${{ runner.os }}-${{ runner.arch }}
+          key: sampo-0.22.0-${{ runner.os }}-${{ runner.arch }}
 
       - name: Install Sampo CLI
         if: steps.cache-sampo.outputs.cache-hit != 'true'
-        run: cargo install sampo
+        run: cargo install sampo --version 0.22.0 --locked
 
       - name: Install Hex dependencies
         run: |
@@ -145,7 +146,7 @@ jobs:
       - name: Prepare release with Sampo
         id: sampo-release
         env:
-          GITHUB_TOKEN: ${{ steps.releaser.outputs.token }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           sampo release
           new_version=$(grep '@version "' mix.exs | grep -o '"[0-9]\+\.[0-9]\+\.[0-9]\+"' | tr -d '"')
@@ -182,13 +183,14 @@ jobs:
       - name: Publish with Sampo
         if: steps.commit-release.outputs.commit-hash != ''
         env:
-          GITHUB_TOKEN: ${{ steps.releaser.outputs.token }}
           HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
         run: sampo publish -- --yes
 
       - name: Push tags
         if: steps.commit-release.outputs.commit-hash != ''
-        run: git push origin --tags
+        env:
+          GH_APP_TOKEN: ${{ steps.releaser.outputs.token }}
+        run: git push "https://x-access-token:${GH_APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" --tags
 
       - name: Create GitHub Release
         if: steps.commit-release.outputs.commit-hash != ''
