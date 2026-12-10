@@ -2,8 +2,6 @@ name: SDK Compliance Tests
 
 permissions:
   contents: read
-  packages: read
-  pull-requests: write
 
 on:
   pull_request:
@@ -29,6 +27,10 @@ jobs:
 
   compliance:
     name: PostHog SDK compliance tests
+    permissions:
+      contents: read
+      packages: read
+      pull-requests: write
     uses: PostHog/posthog-sdk-test-harness/.github/workflows/test-sdk-action.yml@732ce7c12b394225d5770a66ad3947c9ff6bab87
     with:
       adapter-dockerfile: "sdk_compliance_adapter/Dockerfile"
