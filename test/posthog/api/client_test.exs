@@ -185,3 +185,44 @@ defmodule PostHog.API.ClientTest do
     end
   end
 end
+
+defmodule PostHog.API.ClientReqDefaultsTest do
+  # Req.default_options is app-wide, so this runs alone, after the async tests.
+  use ExUnit.Case, async: false
+
+  alias PostHog.API.Client
+  alias PostHog.API.FunAdapter
+
+  setup do
+    previous = Application.fetch_env(:req, :default_options)
+    Application.put_env(:req, :default_options, compressed: true)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, options} -> Application.put_env(:req, :default_options, options)
+        :error -> Application.delete_env(:req, :default_options)
+      end
+    end)
+  end
+
+  test "an app-wide compressed: true doesn't make PostHog requests ask for or decode compressed responses" do
+    parent = self()
+    gzipped = :zlib.gzip(~s({"ok":true}))
+
+    %Client{client: req} = Client.client("phc_test", "https://us.i.posthog.com")
+
+    req =
+      FunAdapter.put(req, fn req ->
+        send(parent, {:accept_encoding, Req.Request.get_header(req, "accept-encoding")})
+
+        response =
+          Req.Response.new(status: 200, body: gzipped)
+          |> Req.Response.put_header("content-encoding", "gzip")
+
+        {req, response}
+      end)
+
+    assert {:ok, %{status: 200, body: ^gzipped}} = Client.request(req, :post, "/flags", json: %{})
+    assert_received {:accept_encoding, []}
+  end
+end
