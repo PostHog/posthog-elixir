@@ -111,8 +111,8 @@ jobs:
       - name: Set up Elixir
         uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
-          elixir-version: 1.19.5
-          otp-version: 28.3.1
+          elixir-version: 1.19.7
+          otp-version: 28.5.0.10
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
