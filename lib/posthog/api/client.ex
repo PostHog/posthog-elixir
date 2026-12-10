@@ -210,6 +210,11 @@ defmodule PostHog.API.Client do
         base_url: api_host,
         retry: :transient,
         compress_body: true,
+        # OTP 28+ decodes zstd responses with a vendored zstd 1.5.7, which has known decoder bugs.
+        # Pinned here so an app-wide `Req.default_options(compressed: true)` can't ask PostHog for
+        # zstd. TODO(next major): require an OTP that vendors zstd 1.6.0+ and drop this so
+        # PostHog responses can be compressed.
+        compressed: false,
         headers: [{"user-agent", @user_agent}]
       )
       |> Req.Request.put_private(:api_key, api_key)
