@@ -1,5 +1,5 @@
 # Build stage - use Debian for better compatibility
-FROM hexpm/elixir:1.19.5-erlang-28.3.1-debian-bookworm-20260112-slim AS builder
+FROM hexpm/elixir:1.19.7-erlang-28.5.0.10-debian-bookworm-20261123-slim AS builder
 
 WORKDIR /app
 
