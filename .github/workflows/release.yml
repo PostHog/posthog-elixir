@@ -126,11 +126,11 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/sampo
-          key: sampo-${{ runner.os }}-${{ runner.arch }}
+          key: sampo-0.22.0-${{ runner.os }}-${{ runner.arch }}
 
       - name: Install Sampo CLI
         if: steps.cache-sampo.outputs.cache-hit != 'true'
-        run: cargo install sampo
+        run: cargo install sampo --version 0.22.0 --locked
 
       - name: Install Hex dependencies
         run: |
