@@ -241,6 +241,7 @@ defmodule PostHog.Integrations.LLMAnalytics.ReqTest do
                    }
                  ],
                  "$ai_output_tokens": 873,
+                 "$ai_reasoning_tokens": 832,
                  "$ai_provider": "openai",
                  "$ai_request_url": "https://api.openai.com/v1/responses",
                  "$ai_temperature": 1.0,
@@ -381,6 +382,7 @@ defmodule PostHog.Integrations.LLMAnalytics.ReqTest do
                    }
                  ],
                  "$ai_output_tokens": 93,
+                 "$ai_reasoning_tokens": 64,
                  "$ai_provider": "openai",
                  "$ai_request_url": "https://api.openai.com/v1/responses",
                  "$ai_temperature": 1.0,
@@ -633,6 +635,7 @@ defmodule PostHog.Integrations.LLMAnalytics.ReqTest do
                    }
                  ],
                  "$ai_output_tokens": 809,
+                 "$ai_reasoning_tokens": 768,
                  "$ai_provider": "openai",
                  "$ai_request_url": "https://api.openai.com/v1/chat/completions",
                  "$ai_temperature": 0.5,
@@ -754,6 +757,7 @@ defmodule PostHog.Integrations.LLMAnalytics.ReqTest do
                    }
                  ],
                  "$ai_output_tokens": 96,
+                 "$ai_reasoning_tokens": 64,
                  "$ai_provider": "openai",
                  "$ai_request_url": "https://api.openai.com/v1/chat/completions",
                  "$ai_temperature": 0.5,
@@ -1430,6 +1434,42 @@ defmodule PostHog.Integrations.LLMAnalytics.ReqTest do
 
         assert [%{properties: properties}] = all_captured(@supervisor_name)
         assert properties[:"$ai_output_tokens"] == 7
+        refute Map.has_key?(properties, :"$ai_reasoning_tokens")
+      end
+    end
+
+    for {api, body} <- [
+          {"Chat Completions",
+           %{
+             "choices" => [],
+             "usage" => %{
+               "completion_tokens" => 120,
+               "prompt_tokens" => 5,
+               "completion_tokens_details" => %{"reasoning_tokens" => 100}
+             }
+           }},
+          {"Responses",
+           %{
+             "output" => [],
+             "tools" => [],
+             "temperature" => 1.0,
+             "usage" => %{
+               "output_tokens" => 120,
+               "input_tokens" => 5,
+               "output_tokens_details" => %{"reasoning_tokens" => 100}
+             }
+           }}
+        ] do
+      @body body
+      test "omits reasoning tokens for Gemini models via OpenAI-compatible #{api}", %{req: req} do
+        Req.Test.expect(@mock_module, fn conn ->
+          Req.Test.json(conn, Map.put(@body, "model", "google/gemini-2.5-flash"))
+        end)
+
+        Req.post!(req, url: "https://openrouter.ai/api/v1", json: %{})
+
+        assert [%{properties: properties}] = all_captured(@supervisor_name)
+        assert properties[:"$ai_output_tokens"] == 120
         refute Map.has_key?(properties, :"$ai_reasoning_tokens")
       end
     end
