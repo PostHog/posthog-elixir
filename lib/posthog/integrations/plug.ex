@@ -40,24 +40,26 @@ defmodule PostHog.Integrations.Plug do
 
   @doc false
   def conn_to_context(conn) when is_struct(conn, Plug.Conn) do
-    query_string = if conn.query_string == "", do: nil, else: conn.query_string
-
     %{
-      "$current_url":
-        %URI{
-          scheme: to_string(conn.scheme),
-          host: conn.host,
-          path: conn.request_path,
-          query: query_string
-        }
-        |> URI.to_string(),
       "$host": conn.host,
       "$pathname": conn.request_path,
       "$ip": remote_ip(conn),
       "$request_method": conn.method
     }
+    |> put_if_present(:"$current_url", current_url(conn))
     |> put_if_present(:"$user_agent", first_header_value(conn, "user-agent"))
     |> Map.merge(tracing_context(conn))
+  end
+
+  # Query strings can carry secrets such as reset tokens, so they stay out of the URL.
+  # URI.to_string/1 raises when the path is neither empty nor absolute, as with the "*"
+  # of an `OPTIONS *` request, so leave $current_url out rather than fail the request.
+  defp current_url(conn) when is_struct(conn, Plug.Conn) do
+    path = conn.request_path
+
+    if path == "" or String.starts_with?(path, "/") do
+      URI.to_string(%URI{scheme: to_string(conn.scheme), host: conn.host, path: path})
+    end
   end
 
   defp tracing_context(conn) when is_struct(conn, Plug.Conn) do
