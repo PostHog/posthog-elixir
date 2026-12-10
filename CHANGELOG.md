@@ -1,5 +1,11 @@
 # posthog
 
+## 2.28.4 — 2026-12-10
+
+### Patch changes
+
+- [efc4551](https://github.com/posthog/posthog-elixir/commit/efc455118128675462d2938e878eaadd4eb875dd) The default API client now always sets Req's `compressed: false`. An app-wide `Req.default_options(compressed: true)` no longer makes PostHog requests ask for zstd responses and decode them with the zstd 1.5.7 decoder that OTP 28+ vendors. Request bodies are still gzipped. — Thanks @marandaneto!
+
 ## 2.28.3 — 2026-12-09
 
 ### Patch changes
