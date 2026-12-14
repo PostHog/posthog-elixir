@@ -83,6 +83,7 @@ jobs:
     environment: "Release" # This will require an approval from a maintainer, they are notified in Slack above
     permissions:
       contents: write
+      id-token: write # Hex workload identity publishing
     steps:
       - name: Notify Slack - Approved
         if: needs.notify-approval-needed.outputs.slack_ts != ''
@@ -182,8 +183,6 @@ jobs:
           git reset --hard "$COMMIT_HASH"
       - name: Publish with Sampo
         if: steps.commit-release.outputs.commit-hash != ''
-        env:
-          HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
         run: sampo publish -- --yes
 
       - name: Push tags
