@@ -346,12 +346,11 @@ defmodule PostHog.Integrations.LLMAnalytics.Req do
   defp response_properties(%{
          "candidates" => output,
          "modelVersion" => model,
-         "usageMetadata" =>
-           %{
-             "promptTokenCount" => input_tokens,
-             "candidatesTokenCount" => candidates_tokens
-           } = usage
+         "usageMetadata" => %{"promptTokenCount" => input_tokens} = usage
        }) do
+    # Gemini omits candidatesTokenCount when no candidate tokens were produced
+    # (e.g. the thinking budget used up maxOutputTokens).
+    candidates_tokens = usage["candidatesTokenCount"] || 0
     reasoning_tokens = usage["thoughtsTokenCount"] || 0
 
     # Built-in tools report retrieved content separately from promptTokenCount.
