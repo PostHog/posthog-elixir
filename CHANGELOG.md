@@ -1,5 +1,11 @@
 # posthog
 
+## 2.28.6 — 2026-12-14
+
+### Patch changes
+
+- [e4e9fe5](https://github.com/posthog/posthog-elixir/commit/e4e9fe571459eeb88b24e90978c73ba90262e037) Keep the model and token counts in Req LLM analytics when a Gemini response omits `candidatesTokenCount`. — Thanks @pcbeingused33!
+
 ## 2.28.5 — 2026-12-14
 
 ### Patch changes
