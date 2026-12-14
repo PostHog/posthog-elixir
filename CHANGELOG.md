@@ -1,5 +1,11 @@
 # posthog
 
+## 2.28.5 — 2026-12-14
+
+### Patch changes
+
+- [9c56023](https://github.com/posthog/posthog-elixir/commit/9c56023e0b2adfe308d21cbade52542aa445b7f3) Releases are now published to Hex.pm from GitHub Actions with a Hex workload identity instead of a stored API key. Hex.pm shows the GitHub repository, workflow and actor that published each release. The package itself is unchanged. — Thanks @marandaneto!
+
 ## 2.28.4 — 2026-12-10
 
 ### Patch changes
