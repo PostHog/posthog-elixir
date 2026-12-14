@@ -35,6 +35,8 @@ Once merged, the release workflow will automatically:
 - Create a GitHub Release with generated notes
 - Publish the package to [Hex.pm](https://hex.pm/packages/posthog)
 
+Publishing uses a Hex.pm [workload identity](https://hex.pm/docs/workload-identity) configured for `release.yml` in the `Release` environment, so no `HEX_API_KEY` secret is needed. The job needs the `id-token: write` permission and OTP 27 or later. Do not set `HEX_API_KEY` in the job, because a configured key takes precedence over the workload identity.
+
 ## Release approval
 
 All releases require approval from the Client Libraries team via the `Release` GitHub environment. Release requests are posted to `#approvals-client-libraries` on Slack.
