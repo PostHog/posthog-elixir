@@ -174,21 +174,49 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ steps.releaser.outputs.token }}
 
+      # Revoke the release token before `sampo publish` compiles and runs Mix code.
+      # A failed revoke fails the job, so nothing is published while the token is alive.
+      - name: Revoke GitHub App token
+        id: revoke-token
+        if: always() && steps.releaser.outputs.token != ''
+        env:
+          GH_APP_TOKEN: ${{ steps.releaser.outputs.token }}
+        run: |
+          curl -fsS --connect-timeout 10 --max-time 30 -X DELETE \
+            -H "Authorization: Bearer $GH_APP_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            https://api.github.com/installation/token
+
+      - name: Warn if the GitHub App token wasn't revoked
+        if: failure() && steps.revoke-token.outcome == 'failure'
+        run: echo "::warning::Revoking the GitHub App token failed, so the release wasn't published. The release commit is already on main."
+
       - name: Sync checkout to release commit
-        if: steps.commit-release.outputs.commit-hash != ''
+        if: steps.commit-release.outputs.commit-hash != '' && steps.revoke-token.outcome == 'success'
         env:
           COMMIT_HASH: ${{ steps.commit-release.outputs.commit-hash }}
         run: |
           git fetch origin main
           git reset --hard "$COMMIT_HASH"
       - name: Publish with Sampo
-        if: steps.commit-release.outputs.commit-hash != ''
+        if: steps.commit-release.outputs.commit-hash != '' && steps.revoke-token.outcome == 'success'
         run: sampo publish -- --yes
+
+      # A fresh token, minted after `sampo publish` ran, so Mix code never runs while a token exists.
+      - name: Get GitHub App token for tags
+        id: releaser-tags
+        if: steps.commit-release.outputs.commit-hash != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.GH_APP_POSTHOG_ELIXIR_RELEASER_APP_ID }}
+          private-key: ${{ secrets.GH_APP_POSTHOG_ELIXIR_RELEASER_PRIVATE_KEY }}
+          permission-contents: write
 
       - name: Push tags
         if: steps.commit-release.outputs.commit-hash != ''
         env:
-          GH_APP_TOKEN: ${{ steps.releaser.outputs.token }}
+          GH_APP_TOKEN: ${{ steps.releaser-tags.outputs.token }}
         run: git push "https://x-access-token:${GH_APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" --tags
 
       - name: Create GitHub Release
