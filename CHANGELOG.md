@@ -1,5 +1,11 @@
 # posthog
 
+## 2.28.7 — 2026-12-15
+
+### Patch changes
+
+- [88c5265](https://github.com/posthog/posthog-elixir/commit/88c5265dcc4b4833e8b83517cb43c25f631a0746) Report OpenAI reasoning tokens as `$ai_reasoning_tokens` in Req LLM analytics. — Thanks @pcbeingused33!
+
 ## 2.28.6 — 2026-12-14
 
 ### Patch changes
