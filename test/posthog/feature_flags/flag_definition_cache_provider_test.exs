@@ -342,23 +342,20 @@ defmodule PostHog.FeatureFlags.FlagDefinitionCacheProviderTest do
     refute_received :unexpected_api_fetch
   end
 
-  test "provider-only cache misses and read failures warn without fetching or publishing" do
+  test "provider-only cold cache misses neither warn nor fetch" do
     owner = self()
     stub_unexpected_api_requests(owner)
 
-    for {suffix, decision, read} <- [
-          {"Empty", false, nil},
-          {"FailedRead", false, {:raise, "unavailable"}},
-          {"TimedOutRead", false, {:sleep, 100, nil}},
-          {"MalformedRead", false, %{"flags" => []}},
-          {"FetchOwner", true, nil},
-          {"FailedDecision", {:raise, "unavailable"}, nil}
+    for {suffix, decision} <- [
+          {"Empty", false},
+          {"FetchOwner", true},
+          {"FailedDecision", {:raise, "unavailable"}}
         ] do
       name = Module.concat(__MODULE__, suffix)
 
       {:ok, provider} =
         Agent.start_link(fn ->
-          %{owner: owner, decision: decision, read: read, store: :ok, shutdown: :ok}
+          %{owner: owner, decision: decision, read: nil, store: :ok, shutdown: :ok}
         end)
 
       log =
@@ -367,7 +364,43 @@ defmodule PostHog.FeatureFlags.FlagDefinitionCacheProviderTest do
           refute DefinitionLoader.ready?(name)
         end)
 
-      assert log =~ "requires a secret_key to fetch from PostHog"
+      refute log =~ "secret_key"
+      refute log =~ "definition cache provider"
+      refute_received {:provider_call, :decision}
+      assert_receive {:provider_call, :read}
+
+      assert :ok = stop_supervised(name)
+      assert_receive :shutdown
+      refute_received :unexpected_api_fetch
+      refute_received {:stored, _definitions}
+    end
+  end
+
+  test "provider-only cold read failures log only the provider warning" do
+    owner = self()
+    stub_unexpected_api_requests(owner)
+
+    for {suffix, read, reason} <- [
+          {"FailedRead", {:raise, "unavailable"}, "exception"},
+          {"TimedOutRead", {:sleep, 100, nil}, "timeout"},
+          {"MalformedRead", %{"flags" => []}, "malformed data"}
+        ] do
+      name = Module.concat(__MODULE__, suffix)
+
+      {:ok, provider} =
+        Agent.start_link(fn ->
+          %{owner: owner, decision: false, read: read, store: :ok, shutdown: :ok}
+        end)
+
+      log =
+        capture_log(fn ->
+          start_instance(name, provider, secret_key: nil)
+          refute DefinitionLoader.ready?(name)
+        end)
+
+      assert log =~ "definition cache provider get_flag_definitions failed (#{reason})"
+      refute log =~ "secret_key"
+      refute log =~ "definition refresh"
       refute_received {:provider_call, :decision}
       assert_receive {:provider_call, :read}
 
