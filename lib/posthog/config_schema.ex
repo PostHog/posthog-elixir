@@ -92,11 +92,11 @@ defmodule PostHog.Config.Schema do
           "Enable local feature flag evaluation when a non-empty `secret_key` or a `flag_definition_cache_provider` is configured."
       ],
       feature_flags_poll_interval_ms: [
-        type: {:or, [:non_neg_integer, nil]},
+        type: {:or, [:integer, nil]},
         default: 30_000,
         doc: """
-        Interval in milliseconds between local feature flag definition refreshes. Values below
-        5000 are raised to 5000 with a warning. Set to `0` or `nil` to disable automatic polling;
+        Interval in milliseconds between local feature flag definition refreshes. Positive and negative values
+        below 5000 are raised to 5000 with a warning. Set to `0` or `nil` to disable automatic polling;
         definitions still load once at startup.
         """
       ],

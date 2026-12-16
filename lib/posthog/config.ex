@@ -231,7 +231,7 @@ defmodule PostHog.Config do
   defp clamp_feature_flags_poll_interval(validated) do
     case validated[:feature_flags_poll_interval_ms] do
       interval
-      when is_integer(interval) and interval > 0 and
+      when is_integer(interval) and interval != 0 and
              interval < @min_feature_flags_poll_interval_ms ->
         Logger.warning(
           "posthog feature_flags_poll_interval_ms #{interval} is below the minimum; raised to #{@min_feature_flags_poll_interval_ms}",

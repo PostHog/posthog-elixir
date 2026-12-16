@@ -110,7 +110,7 @@ defmodule PostHog.ConfigTest do
     end
 
     test "raises values below 5 seconds to 5 seconds with a warning" do
-      for interval <- [1, 4_999] do
+      for interval <- [-1, 1, 4_999] do
         log =
           capture_log(fn ->
             assert {:ok, config} =
@@ -146,11 +146,6 @@ defmodule PostHog.ConfigTest do
 
         refute log =~ "feature_flags_poll_interval_ms"
       end
-    end
-
-    test "rejects negative values" do
-      assert {:error, %NimbleOptions.ValidationError{key: :feature_flags_poll_interval_ms}} =
-               validate_poll_interval(feature_flags_poll_interval_ms: -1)
     end
   end
 
