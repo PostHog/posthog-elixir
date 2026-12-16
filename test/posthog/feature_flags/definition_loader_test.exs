@@ -614,6 +614,171 @@ defmodule PostHog.FeatureFlags.DefinitionLoaderTest do
     assert state.timer_ref == nil
   end
 
+  test "disabled polling logs once that definitions refresh only through reload_feature_flags/1" do
+    stub_with(PostHog.API.Mock, PostHog.API.Stub)
+
+    disabled =
+      capture_log(fn ->
+        start_supervised!(
+          {PostHog.Supervisor, config(__MODULE__.DisabledLog, feature_flags_poll_interval_ms: 0)}
+        )
+
+        assert DefinitionLoader.ready?(__MODULE__.DisabledLog)
+      end)
+
+    assert [_line] =
+             Regex.scan(~r/automatic feature flag definition polling is disabled/, disabled)
+
+    assert disabled =~ "PostHog.FeatureFlags.reload_feature_flags/1"
+
+    enabled =
+      capture_log(fn ->
+        start_supervised!({PostHog.Supervisor, config(__MODULE__.EnabledLog)})
+        assert DefinitionLoader.ready?(__MODULE__.EnabledLog)
+      end)
+
+    refute enabled =~ "polling is disabled"
+  end
+
+  describe "read-triggered retries of a failed first load" do
+    defp start_with_clock(name, overrides) do
+      clock = start_supervised!({Agent, fn -> 0 end}, id: {:clock, name})
+
+      config =
+        name
+        |> config(overrides)
+        |> Map.put(:flag_definition_monotonic_ms, fn -> Agent.get(clock, & &1) end)
+
+      capture_log(fn -> start_supervised!({PostHog.Supervisor, config}) end)
+      clock
+    end
+
+    defp advance(clock, ms), do: Agent.update(clock, &(&1 + ms))
+
+    defp read_flag(name) do
+      {:ok, _snapshot} =
+        PostHog.FeatureFlags.evaluate_flags(name, %{
+          distinct_id: "user",
+          only_evaluate_locally: true
+        })
+
+      # Wait until the loader has handled any retry this read requested.
+      _state = :sys.get_state(GenServer.whereis(PostHog.Registry.via(name, DefinitionLoader)))
+      :ok
+    end
+
+    defp respond_with(test, responses) do
+      {:ok, agent} = Agent.start_link(fn -> responses end)
+
+      stub(PostHog.API.Mock, :request, fn :stub_client, :get, "/flags/definitions", _opts ->
+        send(test, :definitions_requested)
+
+        Agent.get_and_update(agent, fn
+          [response] -> {response, [response]}
+          [response | rest] -> {response, rest}
+        end)
+      end)
+    end
+
+    defp failure, do: {:ok, %{status: 503, body: %{}, headers: %{}}}
+    defp success, do: {:ok, %{status: 200, body: envelope("beta-ui"), headers: %{}}}
+
+    test "reads retry with a backoff that starts at 5s, doubles, and caps at 60s" do
+      name = __MODULE__.RetryBackoff
+      stub_with(PostHog.API.Mock, PostHog.API.Stub)
+      respond_with(self(), [failure()])
+      clock = start_with_clock(name, feature_flags_poll_interval_ms: 0)
+      assert_received :definitions_requested
+
+      capture_log(fn ->
+        for _ <- 1..20, do: read_flag(name)
+        refute_received :definitions_requested
+
+        for {wait, step} <- [{5_000, 1_000}, {10_000, 5_000}, {20_000, 5_000}, {40_000, 10_000}] do
+          advance(clock, wait - 1)
+          read_flag(name)
+          refute_received :definitions_requested
+
+          advance(clock, 1)
+          read_flag(name)
+          assert_received :definitions_requested
+
+          advance(clock, step)
+          read_flag(name)
+          refute_received :definitions_requested
+          advance(clock, -step)
+        end
+
+        for _ <- 1..2 do
+          advance(clock, 59_999)
+          read_flag(name)
+          refute_received :definitions_requested
+
+          advance(clock, 1)
+          read_flag(name)
+          assert_received :definitions_requested
+        end
+      end)
+    end
+
+    test "a successful retry evaluates locally and stops read-triggered loads" do
+      name = __MODULE__.RetrySuccess
+      stub_with(PostHog.API.Mock, PostHog.API.Stub)
+      respond_with(self(), [failure(), success()])
+      clock = start_with_clock(name, feature_flags_poll_interval_ms: nil)
+      assert_received :definitions_requested
+
+      advance(clock, 5_000)
+      read_flag(name)
+      assert_received :definitions_requested
+      assert DefinitionLoader.definitions(name).flags_by_key["beta-ui"]
+
+      advance(clock, 30 * 60_000)
+      read_flag(name)
+      refute_received :definitions_requested
+    end
+
+    test "a manual reload ignores the backoff and its success ends retries" do
+      name = __MODULE__.RetryManual
+      stub_with(PostHog.API.Mock, PostHog.API.Stub)
+
+      respond_with(self(), [
+        failure(),
+        success(),
+        {:ok, %{status: 401, body: %{}, headers: %{}}}
+      ])
+
+      clock = start_with_clock(name, feature_flags_poll_interval_ms: 0)
+      assert_received :definitions_requested
+
+      assert :ok = PostHog.FeatureFlags.reload_feature_flags(name)
+      assert_received :definitions_requested
+
+      capture_log(fn ->
+        assert {:error, _error} = PostHog.FeatureFlags.reload_feature_flags(name)
+      end)
+
+      assert_received :definitions_requested
+      refute DefinitionLoader.ready?(name)
+
+      advance(clock, 30 * 60_000)
+      read_flag(name)
+      refute_received :definitions_requested
+    end
+
+    test "reads never trigger loads while polling is enabled" do
+      name = __MODULE__.RetryPollingEnabled
+      stub_with(PostHog.API.Mock, PostHog.API.Stub)
+      respond_with(self(), [failure()])
+      clock = start_with_clock(name, feature_flags_poll_interval_ms: 60_000)
+      assert_received :definitions_requested
+
+      advance(clock, 30 * 60_000)
+      read_flag(name)
+      refute_received :definitions_requested
+    end
+  end
+
   describe "PostHog.FeatureFlags.reload_feature_flags/1" do
     test "fetches fresh definitions while polling is disabled and reports a 304 as success" do
       name = __MODULE__.ReloadDisabledPolling

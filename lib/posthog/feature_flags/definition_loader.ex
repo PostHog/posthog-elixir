@@ -13,7 +13,8 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
       :supervisor_name,
       :feature_flags_poll_interval_ms,
       :flag_definition_request_timeout_ms,
-      :flag_definition_cache_provider_timeout_ms
+      :flag_definition_cache_provider_timeout_ms,
+      :monotonic_ms
     ]
     defstruct @enforce_keys ++ [flag_definition_cache_provider: nil]
   end
@@ -251,6 +252,8 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
   end
 
   @max_quota_backoff_ms 60_000
+  @initial_read_retry_backoff_ms 5_000
+  @max_read_retry_backoff_ms 60_000
 
   @type snapshot :: %{
           flags: [map()],
@@ -293,8 +296,12 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
   def reload(name), do: GenServer.call(via(name), :reload, :infinity)
 
   @doc false
+  def monotonic_ms, do: System.monotonic_time(:millisecond)
+
+  @doc false
   def evaluation_state(name, keys) do
     state = readable_evaluation_state(name)
+    if state.retry_on_read? and is_nil(state.definitions), do: request_read_retry(name)
     {known_missing, known_present} = NegativeKnowledge.known(name, state.generation, keys)
 
     %{
@@ -319,6 +326,13 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
 
   @doc false
   def probe_started(name), do: NegativeKnowledge.probe_started(name)
+
+  # Non-blocking: the loader decides whether the backoff allows a retry.
+  defp request_read_retry(name) do
+    GenServer.cast(via(name), :read_retry)
+  catch
+    :exit, _reason -> :ok
+  end
 
   defp readable_evaluation_state(name) do
     state = cached_evaluation_state(name)
@@ -352,7 +366,8 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
     %{
       definitions: nil,
       generation: nil,
-      initial_load_complete?: true
+      initial_load_complete?: true,
+      retry_on_read?: false
     }
   end
 
@@ -373,12 +388,24 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
       quota_backoff_ms: nil,
       refresh_result: :ok,
       initial_load_complete?: false,
+      loaded_once?: false,
+      last_failed_load_at: nil,
+      read_retry_backoff_ms: nil,
       # Flag key => {reason, definition} already warned about as never locally resolvable.
       warned_unresolvable_flags: %{},
       config: config
     }
 
     :ok = NegativeKnowledge.reset(config.supervisor_name, state.definition_generation)
+
+    if polling_disabled?(config) do
+      warning(
+        "posthog automatic feature flag definition polling is disabled " <>
+          "(feature_flags_poll_interval_ms is 0 or nil); definitions load once at startup and " <>
+          "refresh only when you call PostHog.FeatureFlags.reload_feature_flags/1"
+      )
+    end
+
     {:ok, publish_evaluation_state(state), {:continue, :initial_load}}
   end
 
@@ -399,6 +426,13 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
   def handle_call(:reload, _from, state) do
     state = refresh_and_schedule(state)
     {:reply, state.refresh_result, state}
+  end
+
+  @impl GenServer
+  def handle_cast(:read_retry, state) do
+    if read_retry_due?(state),
+      do: {:noreply, refresh_and_schedule(state)},
+      else: {:noreply, state}
   end
 
   @impl GenServer
@@ -441,9 +475,38 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
       end
 
     state
+    |> track_load_attempt()
     |> schedule_refresh()
     |> publish_evaluation_state()
   end
+
+  defp track_load_attempt(%{definitions: nil, loaded_once?: false} = state) do
+    backoff =
+      case state.read_retry_backoff_ms do
+        nil -> @initial_read_retry_backoff_ms
+        backoff -> min(backoff * 2, @max_read_retry_backoff_ms)
+      end
+
+    %{
+      state
+      | last_failed_load_at: state.config.monotonic_ms.(),
+        read_retry_backoff_ms: backoff
+    }
+  end
+
+  defp track_load_attempt(%{definitions: nil} = state), do: state
+  defp track_load_attempt(state), do: %{state | loaded_once?: true}
+
+  defp retry_on_read?(state),
+    do: polling_disabled?(state.config) and not state.loaded_once?
+
+  defp read_retry_due?(state) do
+    retry_on_read?(state) and is_nil(state.definitions) and
+      is_integer(state.last_failed_load_at) and
+      state.config.monotonic_ms.() - state.last_failed_load_at >= state.read_retry_backoff_ms
+  end
+
+  defp polling_disabled?(config), do: config.feature_flags_poll_interval_ms in [0, nil]
 
   defp publish_evaluation_state(state) do
     registry = PostHog.Registry.registry_name(state.config.supervisor_name)
@@ -458,7 +521,8 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
     %{
       definitions: state.definitions,
       generation: state.definition_generation,
-      initial_load_complete?: state.initial_load_complete?
+      initial_load_complete?: state.initial_load_complete?,
+      retry_on_read?: retry_on_read?(state)
     }
   end
 
@@ -883,7 +947,8 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
       feature_flags_poll_interval_ms: config.feature_flags_poll_interval_ms,
       flag_definition_request_timeout_ms: config.flag_definition_request_timeout_ms,
       flag_definition_cache_provider_timeout_ms: config.flag_definition_cache_provider_timeout_ms,
-      flag_definition_cache_provider: config.flag_definition_cache_provider
+      flag_definition_cache_provider: config.flag_definition_cache_provider,
+      monotonic_ms: Map.get(config, :flag_definition_monotonic_ms, &monotonic_ms/0)
     })
   end
 
