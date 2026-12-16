@@ -605,6 +605,95 @@ defmodule PostHog.FeatureFlags.DefinitionLoaderTest do
     assert state.timer_ref == nil
   end
 
+  describe "PostHog.FeatureFlags.reload_feature_flags/1" do
+    test "fetches fresh definitions while polling is disabled and reports a 304 as success" do
+      name = __MODULE__.ReloadDisabledPolling
+      stub_with(PostHog.API.Mock, PostHog.API.Stub)
+
+      PostHog.API.Mock
+      |> expect(:request, fn :stub_client, :get, "/flags/definitions", _opts ->
+        {:ok, %{status: 200, body: envelope("old"), headers: %{"etag" => ["v1"]}}}
+      end)
+      |> expect(:request, fn :stub_client, :get, "/flags/definitions", _opts ->
+        {:ok, %{status: 200, body: envelope("new"), headers: %{"etag" => ["v2"]}}}
+      end)
+      |> expect(:request, fn :stub_client, :get, "/flags/definitions", opts ->
+        assert {"if-none-match", "v2"} in opts[:headers]
+        {:ok, %{status: 304, body: nil, headers: %{}}}
+      end)
+
+      start_supervised!({PostHog.Supervisor, config(name, feature_flags_poll_interval_ms: 0)})
+      assert DefinitionLoader.definitions(name).flags_by_key["old"]
+
+      assert :ok = PostHog.FeatureFlags.reload_feature_flags(name)
+      assert DefinitionLoader.definitions(name).flags_by_key["new"]
+      refute DefinitionLoader.definitions(name).flags_by_key["old"]
+
+      assert :ok = PostHog.FeatureFlags.reload_feature_flags(name)
+      assert DefinitionLoader.definitions(name).flags_by_key["new"]
+
+      loader = GenServer.whereis(PostHog.Registry.via(name, DefinitionLoader))
+      assert :sys.get_state(loader).timer_ref == nil
+    end
+
+    test "reports a failed refresh and keeps the loaded definitions" do
+      name = __MODULE__.ReloadFailure
+      stub_with(PostHog.API.Mock, PostHog.API.Stub)
+
+      PostHog.API.Mock
+      |> expect(:request, fn :stub_client, :get, "/flags/definitions", _opts ->
+        {:ok, %{status: 200, body: envelope(), headers: %{}}}
+      end)
+      |> expect(:request, fn :stub_client, :get, "/flags/definitions", _opts ->
+        {:ok, %{status: 500, body: %{}, headers: %{}}}
+      end)
+      |> expect(:request, fn :stub_client, :get, "/flags/definitions", _opts ->
+        {:ok, %{status: 429, body: %{}, headers: %{}}}
+      end)
+      |> expect(:request, fn :stub_client, :get, "/flags/definitions", _opts ->
+        {:ok, %{status: 200, body: "not an envelope", headers: %{}}}
+      end)
+      |> expect(:request, fn :stub_client, :get, "/flags/definitions", _opts ->
+        {:ok, %{status: 200, body: envelope(), headers: %{}}}
+      end)
+
+      start_supervised!({PostHog.Supervisor, config(name)})
+      assert DefinitionLoader.ready?(name)
+
+      capture_log(fn ->
+        for expected <- ["HTTP 500", "HTTP 429", "malformed response"] do
+          assert {:error, %PostHog.Error{message: message}} =
+                   PostHog.FeatureFlags.reload_feature_flags(name)
+
+          assert message =~ expected
+          assert DefinitionLoader.definitions(name).flags_by_key["flag"]
+        end
+      end)
+
+      assert :ok = PostHog.FeatureFlags.reload_feature_flags(name)
+    end
+
+    test "returns an error without a request when local evaluation is not running" do
+      stub_with(PostHog.API.Mock, PostHog.API.Stub)
+
+      for {name, overrides} <- [
+            {__MODULE__.ReloadNoSecret, [secret_key: nil]},
+            {__MODULE__.ReloadLocalDisabled, [enable_local_evaluation: false]},
+            {__MODULE__.ReloadDisabled, [api_key: ""]}
+          ] do
+        capture_log(fn -> start_supervised!({PostHog.Supervisor, config(name, overrides)}) end)
+
+        assert {:error, %PostHog.Error{message: message}} =
+                 PostHog.FeatureFlags.reload_feature_flags(name)
+
+        assert message =~ "requires local evaluation"
+      end
+
+      assert {:error, %PostHog.Error{}} =
+               PostHog.FeatureFlags.reload_feature_flags(__MODULE__.NeverStarted)
+    end
+  end
+
   test "stale timers, late boundary messages, DOWN signals, and stray messages are ignored" do
     stub(PostHog.API.Mock, :client, fn _api_key, _host ->
       %PostHog.API.Client{client: :stub_client, module: PostHog.API.Mock}

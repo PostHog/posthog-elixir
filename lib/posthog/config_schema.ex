@@ -97,7 +97,8 @@ defmodule PostHog.Config.Schema do
         doc: """
         Interval in milliseconds between local feature flag definition refreshes. Positive and negative values
         below 5000 are raised to 5000 with a warning. Set to `0` or `nil` to disable automatic polling;
-        definitions still load once at startup.
+        definitions still load once at startup. Call `PostHog.FeatureFlags.reload_feature_flags/1`
+        to refresh them.
         """
       ],
       flag_definition_cache_provider: [

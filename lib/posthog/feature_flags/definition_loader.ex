@@ -289,6 +289,10 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
   def refresh(name \\ PostHog), do: GenServer.call(via(name), :refresh, :infinity)
 
   @doc false
+  @spec reload(PostHog.supervisor_name()) :: :ok | {:error, PostHog.Error.t()}
+  def reload(name), do: GenServer.call(via(name), :reload, :infinity)
+
+  @doc false
   def evaluation_state(name, keys) do
     state = readable_evaluation_state(name)
     {known_missing, known_present} = NegativeKnowledge.known(name, state.generation, keys)
@@ -367,6 +371,7 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
       timer_ref: nil,
       timer_generation: 0,
       quota_backoff_ms: nil,
+      refresh_result: :ok,
       initial_load_complete?: false,
       # Flag key => {reason, definition} already warned about as never locally resolvable.
       warned_unresolvable_flags: %{},
@@ -390,6 +395,11 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
   def handle_call(:definitions, _from, state), do: {:reply, state.definitions, state}
   def handle_call(:ready?, _from, state), do: {:reply, not is_nil(state.definitions), state}
   def handle_call(:refresh, _from, state), do: {:reply, :ok, refresh_and_schedule(state)}
+
+  def handle_call(:reload, _from, state) do
+    state = refresh_and_schedule(state)
+    {:reply, state.refresh_result, state}
+  end
 
   @impl GenServer
   def handle_info({:refresh, generation}, %{timer_generation: generation} = state),
@@ -417,19 +427,17 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
   end
 
   defp refresh_and_schedule(state) do
-    state = invalidate_timer(state)
+    state = %{invalidate_timer(state) | refresh_result: :ok}
 
     state =
       try do
         refresh_state(state)
       rescue
         _exception ->
-          warning("definition refresh failed unexpectedly; keeping stale definitions")
-          state
+          fail(state, "definition refresh failed unexpectedly; keeping stale definitions")
       catch
         _kind, _reason ->
-          warning("definition refresh failed unexpectedly; keeping stale definitions")
-          state
+          fail(state, "definition refresh failed unexpectedly; keeping stale definitions")
       end
 
     state
@@ -521,6 +529,7 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
 
   defp provider_read_failure(state, reason) do
     provider_warning(:get_flag_definitions, reason)
+    state = %{state | refresh_result: refresh_error("definition cache provider read failed")}
 
     if is_nil(state.definitions) do
       fetch_direct(state, false)
@@ -530,11 +539,10 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
   end
 
   defp fetch_direct(%{config: %{secret_key: nil}} = state, _store?) do
-    warning(
+    fail(
+      state,
       "definition refresh requires a secret_key to fetch from PostHog; keeping stale definitions"
     )
-
-    state
   end
 
   defp fetch_direct(state, store?) do
@@ -570,8 +578,7 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
         if store?, do: store_provider(state, complete), else: state
 
       :error ->
-        warning("definition refresh returned a malformed response; keeping stale definitions")
-        state
+        fail(state, "definition refresh returned a malformed response; keeping stale definitions")
     end
   end
 
@@ -582,34 +589,37 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
   end
 
   defp handle_response(state, {:ok, %{status: status}}, _store?) when status in [401, 402, 403] do
-    warning("definition refresh was rejected with HTTP #{status}; clearing local definitions")
+    state =
+      fail(
+        state,
+        "definition refresh was rejected with HTTP #{status}; clearing local definitions"
+      )
+
     %{state | definitions: nil, etag: nil, loaded_at: nil, quota_backoff_ms: nil}
   end
 
   defp handle_response(state, {:ok, %{status: 429}}, _store?) do
-    warning("definition refresh was quota limited with HTTP 429; keeping stale definitions")
+    state =
+      fail(state, "definition refresh was quota limited with HTTP 429; keeping stale definitions")
+
     %{state | quota_backoff_ms: next_quota_backoff(state)}
   end
 
   defp handle_response(state, {:ok, %{status: status}}, _store?) do
-    warning("definition refresh failed with HTTP #{status}; keeping stale definitions")
-    state
+    fail(state, "definition refresh failed with HTTP #{status}; keeping stale definitions")
   end
 
   defp handle_response(state, {:error, :timeout}, _store?) do
-    warning("definition refresh timed out; keeping stale definitions")
-    state
+    fail(state, "definition refresh timed out; keeping stale definitions")
   end
 
   defp handle_response(state, {:error, _reason}, _store?) do
     # Do not inspect custom-client failures: request terms may contain authorization headers.
-    warning("definition refresh request failed; keeping stale definitions")
-    state
+    fail(state, "definition refresh request failed; keeping stale definitions")
   end
 
   defp handle_response(state, _other, _store?) do
-    warning("definition refresh returned an unexpected response; keeping stale definitions")
-    state
+    fail(state, "definition refresh returned an unexpected response; keeping stale definitions")
   end
 
   defp next_quota_backoff(state) do
@@ -877,6 +887,13 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
       flag_definition_cache_provider: config.flag_definition_cache_provider
     })
   end
+
+  defp fail(state, message) do
+    warning(message)
+    %{state | refresh_result: refresh_error(message)}
+  end
+
+  defp refresh_error(message), do: {:error, %PostHog.Error{message: message}}
 
   defp warning(message), do: Logger.warning(message, posthog_skip_capture: true)
 end
