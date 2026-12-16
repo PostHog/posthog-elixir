@@ -89,6 +89,71 @@ defmodule PostHog.ConfigTest do
     assert config.api_client.feature_flags_request_max_retries == 0
   end
 
+  describe "feature_flags_poll_interval_ms" do
+    setup do
+      stub(PostHog.API.Mock, :client, fn _api_key, _api_host ->
+        %PostHog.API.Client{client: :stub_client, module: PostHog.API.Mock}
+      end)
+
+      :ok
+    end
+
+    defp validate_poll_interval(options) do
+      [api_key: "project_api_key", api_client_module: PostHog.API.Mock]
+      |> Keyword.merge(options)
+      |> PostHog.Config.validate()
+    end
+
+    test "defaults to 30 seconds" do
+      assert {:ok, config} = validate_poll_interval([])
+      assert config.feature_flags_poll_interval_ms == 30_000
+    end
+
+    test "raises values below 5 seconds to 5 seconds with a warning" do
+      for interval <- [1, 4_999] do
+        log =
+          capture_log(fn ->
+            assert {:ok, config} =
+                     validate_poll_interval(feature_flags_poll_interval_ms: interval)
+
+            assert config.feature_flags_poll_interval_ms == 5_000
+          end)
+
+        assert log =~ "feature_flags_poll_interval_ms #{interval} is below the minimum"
+        assert log =~ "raised to 5000"
+      end
+    end
+
+    test "keeps values at or above 5 seconds without a warning" do
+      log =
+        capture_log(fn ->
+          assert {:ok, config} = validate_poll_interval(feature_flags_poll_interval_ms: 5_000)
+          assert config.feature_flags_poll_interval_ms == 5_000
+        end)
+
+      refute log =~ "feature_flags_poll_interval_ms"
+    end
+
+    test "accepts 0 and nil to disable polling without a warning" do
+      for interval <- [0, nil] do
+        log =
+          capture_log(fn ->
+            assert {:ok, config} =
+                     validate_poll_interval(feature_flags_poll_interval_ms: interval)
+
+            assert config.feature_flags_poll_interval_ms == interval
+          end)
+
+        refute log =~ "feature_flags_poll_interval_ms"
+      end
+    end
+
+    test "rejects negative values" do
+      assert {:error, %NimbleOptions.ValidationError{key: :feature_flags_poll_interval_ms}} =
+               validate_poll_interval(feature_flags_poll_interval_ms: -1)
+    end
+  end
+
   test "validate defaults a blank api_host after trimming whitespace" do
     expect(PostHog.API.Mock, :client, fn api_key, api_host ->
       assert api_key == "project_api_key"

@@ -558,6 +558,53 @@ defmodule PostHog.FeatureFlags.DefinitionLoaderTest do
     assert Process.read_timer(state.timer_ref) >= baseline - 100
   end
 
+  test "disabled polling loads once, schedules no timer, and still refreshes manually" do
+    for {suffix, interval} <- [{ZeroInterval, 0}, {NilInterval, nil}] do
+      name = Module.concat(__MODULE__, suffix)
+      test = self()
+      stub_with(PostHog.API.Mock, PostHog.API.Stub)
+
+      expect(PostHog.API.Mock, :request, 2, fn :stub_client, :get, "/flags/definitions", _opts ->
+        send(test, {:loaded, name})
+        {:ok, %{status: 200, body: envelope(), headers: %{}}}
+      end)
+
+      start_supervised!(
+        {PostHog.Supervisor, config(name, feature_flags_poll_interval_ms: interval)}
+      )
+
+      assert DefinitionLoader.ready?(name)
+      assert_received {:loaded, ^name}
+      loader = GenServer.whereis(PostHog.Registry.via(name, DefinitionLoader))
+      assert :sys.get_state(loader).timer_ref == nil
+
+      assert :ok = DefinitionLoader.refresh(name)
+      assert_received {:loaded, ^name}
+      assert :sys.get_state(loader).timer_ref == nil
+      assert :ok = stop_supervised(name)
+    end
+  end
+
+  test "disabled polling schedules no quota backoff re-poll after a 429" do
+    stub_with(PostHog.API.Mock, PostHog.API.Stub)
+
+    expect(PostHog.API.Mock, :request, fn :stub_client, :get, "/flags/definitions", _opts ->
+      {:ok, %{status: 429, body: %{}, headers: %{}}}
+    end)
+
+    name = __MODULE__.DisabledQuota
+
+    capture_log(fn ->
+      start_supervised!({PostHog.Supervisor, config(name, feature_flags_poll_interval_ms: 0)})
+      refute DefinitionLoader.ready?(name)
+    end)
+
+    loader = GenServer.whereis(PostHog.Registry.via(name, DefinitionLoader))
+    state = :sys.get_state(loader)
+    assert state.quota_backoff_ms != nil
+    assert state.timer_ref == nil
+  end
+
   test "stale timers, late boundary messages, DOWN signals, and stray messages are ignored" do
     stub(PostHog.API.Mock, :client, fn _api_key, _host ->
       %PostHog.API.Client{client: :stub_client, module: PostHog.API.Mock}
@@ -589,9 +636,9 @@ defmodule PostHog.FeatureFlags.DefinitionLoaderTest do
       {:ok, %{status: 200, body: envelope(), headers: %{}}}
     end)
 
-    start_supervised!(
-      {PostHog.Supervisor, config(__MODULE__.Timer, feature_flags_poll_interval_ms: 20)}
-    )
+    # Set after validation to bypass the 5s minimum.
+    cfg = __MODULE__.Timer |> config() |> Map.put(:feature_flags_poll_interval_ms, 20)
+    start_supervised!({PostHog.Supervisor, cfg})
 
     assert_receive :loaded
     assert_receive :loaded, 200

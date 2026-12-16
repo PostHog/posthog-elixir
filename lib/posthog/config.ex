@@ -129,6 +129,7 @@ defmodule PostHog.Config do
 
     with {:ok, validated} <-
            NimbleOptions.validate(normalized_options, Schema.configuration()) do
+      validated = clamp_feature_flags_poll_interval(validated)
       api_key_blank? = blank_api_key?(validated)
       log_blank_api_key(validated)
 
@@ -224,6 +225,29 @@ defmodule PostHog.Config do
   end
 
   defp normalize_api_host(api_host), do: api_host
+
+  @min_feature_flags_poll_interval_ms 5_000
+
+  defp clamp_feature_flags_poll_interval(validated) do
+    case validated[:feature_flags_poll_interval_ms] do
+      interval
+      when is_integer(interval) and interval > 0 and
+             interval < @min_feature_flags_poll_interval_ms ->
+        Logger.warning(
+          "posthog feature_flags_poll_interval_ms #{interval} is below the minimum; raised to #{@min_feature_flags_poll_interval_ms}",
+          posthog_skip_capture: true
+        )
+
+        Keyword.put(
+          validated,
+          :feature_flags_poll_interval_ms,
+          @min_feature_flags_poll_interval_ms
+        )
+
+      _interval ->
+        validated
+    end
+  end
 
   defp blank_api_key?(validated), do: validated[:api_key] == ""
 
