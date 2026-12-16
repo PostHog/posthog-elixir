@@ -529,12 +529,11 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
 
   defp provider_read_failure(state, reason) do
     provider_warning(:get_flag_definitions, reason)
-    state = %{state | refresh_result: refresh_error("definition cache provider read failed")}
 
     if is_nil(state.definitions) do
       fetch_direct(state, false)
     else
-      state
+      %{state | refresh_result: refresh_error("definition cache provider read failed")}
     end
   end
 

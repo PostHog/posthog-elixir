@@ -31,6 +31,15 @@ defmodule PostHog.FeatureFlags.DefinitionLoaderTest do
     end
   end
 
+  defmodule FailingReadProvider do
+    @behaviour PostHog.FeatureFlags.FlagDefinitionCacheProvider
+
+    def should_fetch_flag_definitions(_state), do: false
+    def get_flag_definitions(_state), do: raise("cache unavailable")
+    def on_flag_definitions_received(_state, _definitions), do: :ok
+    def shutdown(_state), do: :ok
+  end
+
   setup :set_mox_from_context
   setup :verify_on_exit!
 
@@ -671,6 +680,31 @@ defmodule PostHog.FeatureFlags.DefinitionLoaderTest do
       end)
 
       assert :ok = PostHog.FeatureFlags.reload_feature_flags(name)
+    end
+
+    test "reports success when a direct fetch recovers from a cache provider read failure" do
+      name = __MODULE__.ReloadProviderFallback
+      stub_with(PostHog.API.Mock, PostHog.API.Stub)
+
+      PostHog.API.Mock
+      |> expect(:request, fn :stub_client, :get, "/flags/definitions", _opts ->
+        {:ok, %{status: 500, body: %{}, headers: %{}}}
+      end)
+      |> expect(:request, fn :stub_client, :get, "/flags/definitions", _opts ->
+        {:ok, %{status: 200, body: envelope(), headers: %{}}}
+      end)
+
+      capture_log(fn ->
+        start_supervised!(
+          {PostHog.Supervisor,
+           config(name, flag_definition_cache_provider: {FailingReadProvider, nil})}
+        )
+
+        refute DefinitionLoader.ready?(name)
+        assert :ok = PostHog.FeatureFlags.reload_feature_flags(name)
+      end)
+
+      assert DefinitionLoader.definitions(name).flags_by_key["flag"]
     end
 
     test "returns an error without a request when local evaluation is not running" do
