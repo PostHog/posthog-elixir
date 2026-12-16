@@ -649,7 +649,13 @@ defmodule PostHog.FeatureFlags.DefinitionLoaderTest do
         |> config(overrides)
         |> Map.put(:flag_definition_monotonic_ms, fn -> Agent.get(clock, & &1) end)
 
-      capture_log(fn -> start_supervised!({PostHog.Supervisor, config}) end)
+      capture_log(fn ->
+        start_supervised!({PostHog.Supervisor, config})
+
+        # The initial load runs in handle_continue; this call waits for it and its backoff bookkeeping.
+        refute DefinitionLoader.ready?(name)
+      end)
+
       clock
     end
 
