@@ -143,6 +143,9 @@ defmodule PostHog.FeatureFlags do
     else
       local_evaluation_not_running()
     end
+  rescue
+    # The registry can shut down between the lookups above.
+    ArgumentError -> local_evaluation_not_running()
   catch
     :exit, _reason -> local_evaluation_not_running()
   end

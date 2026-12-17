@@ -301,7 +301,7 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
   @doc false
   def evaluation_state(name, keys) do
     state = readable_evaluation_state(name)
-    if state.retry_on_read? and is_nil(state.definitions), do: request_read_retry(name)
+    if read_retry_due_for_reader?(state), do: request_read_retry(name)
     {known_missing, known_present} = NegativeKnowledge.known(name, state.generation, keys)
 
     %{
@@ -327,7 +327,15 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
   @doc false
   def probe_started(name), do: NegativeKnowledge.probe_started(name)
 
-  # Non-blocking: the loader decides whether the backoff allows a retry.
+  # Checked against the published state so reads during the backoff, or while a
+  # retry is in flight, don't message the loader.
+  defp read_retry_due_for_reader?(%{next_read_retry_at: retry_at, monotonic_ms: monotonic_ms})
+       when is_integer(retry_at),
+       do: monotonic_ms.() >= retry_at
+
+  defp read_retry_due_for_reader?(_state), do: false
+
+  # Non-blocking: the loader rechecks the backoff, so concurrent due reads retry once.
   defp request_read_retry(name) do
     GenServer.cast(via(name), :read_retry)
   catch
@@ -367,7 +375,7 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
       definitions: nil,
       generation: nil,
       initial_load_complete?: true,
-      retry_on_read?: false
+      next_read_retry_at: nil
     }
   end
 
@@ -461,7 +469,7 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
   end
 
   defp refresh_and_schedule(state) do
-    state = %{invalidate_timer(state) | refresh_result: :ok}
+    state = %{invalidate_timer(state) | refresh_result: :ok} |> clear_read_retry()
 
     state =
       try do
@@ -479,6 +487,12 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
     |> schedule_refresh()
     |> publish_evaluation_state()
   end
+
+  # Unpublishes the pending read retry while this load is in flight.
+  defp clear_read_retry(%{last_failed_load_at: nil} = state), do: state
+
+  defp clear_read_retry(state),
+    do: publish_evaluation_state(%{state | last_failed_load_at: nil})
 
   defp track_load_attempt(%{definitions: nil, loaded_once?: false} = state) do
     backoff =
@@ -501,9 +515,17 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
     do: polling_disabled?(state.config) and not state.loaded_once?
 
   defp read_retry_due?(state) do
-    retry_on_read?(state) and is_nil(state.definitions) and
-      is_integer(state.last_failed_load_at) and
-      state.config.monotonic_ms.() - state.last_failed_load_at >= state.read_retry_backoff_ms
+    case next_read_retry_at(state) do
+      nil -> false
+      retry_at -> state.config.monotonic_ms.() >= retry_at
+    end
+  end
+
+  defp next_read_retry_at(state) do
+    if retry_on_read?(state) and is_nil(state.definitions) and
+         is_integer(state.last_failed_load_at) do
+      state.last_failed_load_at + state.read_retry_backoff_ms
+    end
   end
 
   defp polling_disabled?(config), do: config.feature_flags_poll_interval_ms in [0, nil]
@@ -522,7 +544,8 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
       definitions: state.definitions,
       generation: state.definition_generation,
       initial_load_complete?: state.initial_load_complete?,
-      retry_on_read?: retry_on_read?(state)
+      next_read_retry_at: next_read_retry_at(state),
+      monotonic_ms: state.config.monotonic_ms
     }
   end
 

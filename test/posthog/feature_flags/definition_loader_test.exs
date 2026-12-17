@@ -772,6 +772,50 @@ defmodule PostHog.FeatureFlags.DefinitionLoaderTest do
       refute_received :definitions_requested
     end
 
+    test "reads don't message the loader during the backoff or while a retry is in flight" do
+      name = __MODULE__.RetryNoMessages
+      test = self()
+      stub_with(PostHog.API.Mock, PostHog.API.Stub)
+      {:ok, calls} = Agent.start_link(fn -> 0 end)
+
+      stub(PostHog.API.Mock, :request, fn :stub_client, :get, "/flags/definitions", _opts ->
+        if Agent.get_and_update(calls, &{&1, &1 + 1}) > 0 do
+          send(test, {:retry_in_flight, self()})
+          receive do: (:release -> :ok)
+        end
+
+        failure()
+      end)
+
+      clock = start_with_clock(name, feature_flags_poll_interval_ms: 0)
+      loader = GenServer.whereis(PostHog.Registry.via(name, DefinitionLoader))
+
+      :ok = :sys.suspend(loader)
+      for _ <- 1..50, do: read_without_sync(name)
+      assert Process.info(loader, :message_queue_len) == {:message_queue_len, 0}
+      :ok = :sys.resume(loader)
+
+      advance(clock, 5_000)
+      read_without_sync(name)
+      assert_receive {:retry_in_flight, request}
+
+      for _ <- 1..200, do: read_without_sync(name)
+      assert Process.info(loader, :message_queue_len) == {:message_queue_len, 0}
+
+      capture_log(fn ->
+        send(request, :release)
+        _state = :sys.get_state(loader)
+      end)
+    end
+
+    defp read_without_sync(name) do
+      {:ok, _snapshot} =
+        PostHog.FeatureFlags.evaluate_flags(name, %{
+          distinct_id: "user",
+          only_evaluate_locally: true
+        })
+    end
+
     test "reads never trigger loads while polling is enabled" do
       name = __MODULE__.RetryPollingEnabled
       stub_with(PostHog.API.Mock, PostHog.API.Stub)
@@ -839,6 +883,8 @@ defmodule PostHog.FeatureFlags.DefinitionLoaderTest do
 
       start_supervised!({PostHog.Supervisor, config(name)})
       assert DefinitionLoader.ready?(name)
+      loader = GenServer.whereis(PostHog.Registry.via(name, DefinitionLoader))
+      %{timer_generation: generation} = :sys.get_state(loader)
 
       capture_log(fn ->
         for expected <- ["HTTP 500", "HTTP 429", "malformed response"] do
@@ -851,6 +897,11 @@ defmodule PostHog.FeatureFlags.DefinitionLoaderTest do
       end)
 
       assert :ok = PostHog.FeatureFlags.reload_feature_flags(name)
+
+      # Each reload restarts the polling timer.
+      state = :sys.get_state(loader)
+      assert state.timer_ref != nil
+      assert state.timer_generation == generation + 4
     end
 
     test "reports success when a direct fetch recovers from a cache provider read failure" do
@@ -876,6 +927,14 @@ defmodule PostHog.FeatureFlags.DefinitionLoaderTest do
       end)
 
       assert DefinitionLoader.definitions(name).flags_by_key["flag"]
+
+      # With definitions loaded, a cache read failure is reported and they are kept.
+      capture_log(fn ->
+        assert {:error, %PostHog.Error{message: "definition cache provider read failed"}} =
+                 PostHog.FeatureFlags.reload_feature_flags(name)
+      end)
+
+      assert DefinitionLoader.definitions(name).flags_by_key["flag"]
     end
 
     test "returns an error without a request when local evaluation is not running" do
@@ -896,6 +955,20 @@ defmodule PostHog.FeatureFlags.DefinitionLoaderTest do
 
       assert {:error, %PostHog.Error{}} =
                PostHog.FeatureFlags.reload_feature_flags(__MODULE__.NeverStarted)
+    end
+
+    test "returns an error when the registry is gone between lookups" do
+      name = __MODULE__.ReloadRegistryGone
+      # A registered process that isn't a Registry makes registry lookups raise ArgumentError.
+      start_supervised!(%{
+        id: name,
+        start: {Agent, :start_link, [fn -> nil end, [name: PostHog.Registry.registry_name(name)]]}
+      })
+
+      assert {:error, %PostHog.Error{message: message}} =
+               PostHog.FeatureFlags.reload_feature_flags(name)
+
+      assert message =~ "requires local evaluation"
     end
   end
 
