@@ -521,14 +521,17 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
     end
   end
 
+  # A 429 sets a quota backoff, so a read retry waits for whichever backoff is longer.
   defp next_read_retry_at(state) do
     if retry_on_read?(state) and is_nil(state.definitions) and
          is_integer(state.last_failed_load_at) do
-      state.last_failed_load_at + state.read_retry_backoff_ms
+      state.last_failed_load_at + max(state.read_retry_backoff_ms, state.quota_backoff_ms || 0)
     end
   end
 
-  defp polling_disabled?(config), do: config.feature_flags_poll_interval_ms in [0, nil]
+  defguardp polling_disabled(interval) when interval in [0, nil]
+
+  defp polling_disabled?(config), do: polling_disabled(config.feature_flags_poll_interval_ms)
 
   defp publish_evaluation_state(state) do
     registry = PostHog.Registry.registry_name(state.config.supervisor_name)

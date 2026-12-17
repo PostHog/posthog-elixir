@@ -727,6 +727,32 @@ defmodule PostHog.FeatureFlags.DefinitionLoaderTest do
       end)
     end
 
+    test "reads wait for the quota backoff after a 429 when it is longer than the retry backoff" do
+      name = __MODULE__.RetryQuotaBackoff
+      stub_with(PostHog.API.Mock, PostHog.API.Stub)
+      respond_with(self(), [{:ok, %{status: 429, body: %{}, headers: %{}}}])
+      clock = start_with_clock(name, feature_flags_poll_interval_ms: 0)
+      assert_received :definitions_requested
+
+      loader = GenServer.whereis(PostHog.Registry.via(name, DefinitionLoader))
+      quota_backoff_ms = :sys.get_state(loader).quota_backoff_ms
+      assert quota_backoff_ms > 5_000
+
+      capture_log(fn ->
+        advance(clock, 5_000)
+        read_flag(name)
+        refute_received :definitions_requested
+
+        advance(clock, quota_backoff_ms - 5_001)
+        read_flag(name)
+        refute_received :definitions_requested
+
+        advance(clock, 1)
+        read_flag(name)
+        assert_received :definitions_requested
+      end)
+    end
+
     test "a successful retry evaluates locally and stops read-triggered loads" do
       name = __MODULE__.RetrySuccess
       stub_with(PostHog.API.Mock, PostHog.API.Stub)
