@@ -137,21 +137,24 @@ defmodule PostHog.FeatureFlags do
   """
   @spec reload_feature_flags(PostHog.supervisor_name()) :: :ok | {:error, PostHog.Error.t()}
   def reload_feature_flags(name \\ PostHog) do
-    if definition_loader_running?(name) do
-      __MODULE__.DefinitionLoader.reload(name)
-    else
-      local_evaluation_not_running()
+    case definition_loader_pid(name) do
+      nil -> local_evaluation_not_running()
+      # Call the resolved pid, so a registry that shuts down afterwards can't raise here.
+      pid -> GenServer.call(pid, :reload, :infinity)
     end
   catch
     :exit, _reason -> local_evaluation_not_running()
   end
 
-  defp definition_loader_running?(name) do
-    Process.whereis(PostHog.Registry.registry_name(name)) != nil and
-      GenServer.whereis(PostHog.Registry.via(name, __MODULE__.DefinitionLoader)) != nil
+  defp definition_loader_running?(name), do: definition_loader_pid(name) != nil
+
+  defp definition_loader_pid(name) do
+    if Process.whereis(PostHog.Registry.registry_name(name)) do
+      GenServer.whereis(PostHog.Registry.via(name, __MODULE__.DefinitionLoader))
+    end
   rescue
     # The registry can shut down between the lookups above.
-    ArgumentError -> false
+    ArgumentError -> nil
   end
 
   defp local_evaluation_not_running do

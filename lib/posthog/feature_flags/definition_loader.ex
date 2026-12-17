@@ -292,10 +292,6 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
   def refresh(name \\ PostHog), do: GenServer.call(via(name), :refresh, :infinity)
 
   @doc false
-  @spec reload(PostHog.supervisor_name()) :: :ok | {:error, PostHog.Error.t()}
-  def reload(name), do: GenServer.call(via(name), :reload, :infinity)
-
-  @doc false
   def monotonic_ms, do: System.monotonic_time(:millisecond)
 
   @doc false
