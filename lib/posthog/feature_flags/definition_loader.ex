@@ -559,7 +559,7 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
 
   # Polling disabled: no recurring timer, not even for quota backoff.
   defp schedule_refresh(%{config: %{feature_flags_poll_interval_ms: interval}} = state)
-       when interval in [0, nil],
+       when polling_disabled(interval),
        do: state
 
   defp schedule_refresh(state) do
@@ -712,10 +712,10 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
   end
 
   defp next_quota_backoff(state) do
-    # With polling disabled the backoff only matters for its bookkeeping, so keep a 30s baseline.
+    # With polling disabled there is no poll interval, so read retries back off from a 30s baseline.
     baseline =
       case state.config.feature_flags_poll_interval_ms do
-        interval when interval in [0, nil] -> 30_000
+        interval when polling_disabled(interval) -> 30_000
         interval -> interval
       end
 

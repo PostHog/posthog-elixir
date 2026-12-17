@@ -137,17 +137,21 @@ defmodule PostHog.FeatureFlags do
   """
   @spec reload_feature_flags(PostHog.supervisor_name()) :: :ok | {:error, PostHog.Error.t()}
   def reload_feature_flags(name \\ PostHog) do
-    if Process.whereis(PostHog.Registry.registry_name(name)) &&
-         GenServer.whereis(PostHog.Registry.via(name, __MODULE__.DefinitionLoader)) do
+    if definition_loader_running?(name) do
       __MODULE__.DefinitionLoader.reload(name)
     else
       local_evaluation_not_running()
     end
-  rescue
-    # The registry can shut down between the lookups above.
-    ArgumentError -> local_evaluation_not_running()
   catch
     :exit, _reason -> local_evaluation_not_running()
+  end
+
+  defp definition_loader_running?(name) do
+    Process.whereis(PostHog.Registry.registry_name(name)) != nil and
+      GenServer.whereis(PostHog.Registry.via(name, __MODULE__.DefinitionLoader)) != nil
+  rescue
+    # The registry can shut down between the lookups above.
+    ArgumentError -> false
   end
 
   defp local_evaluation_not_running do
@@ -803,10 +807,7 @@ defmodule PostHog.FeatureFlags do
   defp maybe_scope_remote_results(results, _keys), do: results
 
   defp local_evaluation_state(name, keys) do
-    registry = PostHog.Registry.registry_name(name)
-
-    if Process.whereis(registry) &&
-         GenServer.whereis(PostHog.Registry.via(name, __MODULE__.DefinitionLoader)) do
+    if definition_loader_running?(name) do
       __MODULE__.DefinitionLoader.evaluation_state(name, keys)
     else
       %{
