@@ -1,7 +1,7 @@
 defmodule PostHog.MixProject do
   use Mix.Project
 
-  @version "2.28.7"
+  @version "2.29.0"
   @source_url "https://github.com/posthog/posthog-elixir"
 
   def project do
