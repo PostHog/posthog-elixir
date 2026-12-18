@@ -108,6 +108,64 @@ defmodule PostHog.FeatureFlags do
   end
 
   @doc """
+  Fetches fresh local evaluation flag definitions now and waits until local
+  evaluation uses them.
+
+  Use it to refresh definitions on your own schedule, for example when
+  automatic polling is disabled with `feature_flags_poll_interval_ms: 0` or
+  `nil`. It refreshes the same way a poll does, including the
+  `flag_definition_cache_provider` when one is configured, and restarts the
+  polling timer when polling is enabled.
+
+  Returns `:ok` once the refreshed definitions are in use, including when
+  PostHog answers that they have not changed. Returns
+  `{:error, %PostHog.Error{}}` when the refresh fails, for example on an HTTP
+  error, a timeout, a quota-limited response or a malformed body. A failed
+  refresh keeps the loaded definitions, except that a 401, 402 or 403 response
+  clears them. Returns `{:error, %PostHog.Error{}}` without a request when local
+  evaluation is not running: the instance is disabled, `enable_local_evaluation`
+  is `false`, or neither `secret_key` nor `flag_definition_cache_provider` is
+  set.
+
+  ## Examples
+
+      :ok = PostHog.FeatureFlags.reload_feature_flags()
+
+  Through a named PostHog instance:
+
+      PostHog.FeatureFlags.reload_feature_flags(MyPostHog)
+  """
+  @spec reload_feature_flags(PostHog.supervisor_name()) :: :ok | {:error, PostHog.Error.t()}
+  def reload_feature_flags(name \\ PostHog) do
+    case definition_loader_pid(name) do
+      nil -> local_evaluation_not_running()
+      # Call the resolved pid, so a registry that shuts down afterwards can't raise here.
+      pid -> GenServer.call(pid, :reload, :infinity)
+    end
+  catch
+    :exit, _reason -> local_evaluation_not_running()
+  end
+
+  defp definition_loader_running?(name), do: definition_loader_pid(name) != nil
+
+  defp definition_loader_pid(name) do
+    if Process.whereis(PostHog.Registry.registry_name(name)) do
+      GenServer.whereis(PostHog.Registry.via(name, __MODULE__.DefinitionLoader))
+    end
+  rescue
+    # The registry can shut down between the lookups above.
+    ArgumentError -> nil
+  end
+
+  defp local_evaluation_not_running do
+    {:error,
+     %PostHog.Error{
+       message:
+         "reload_feature_flags requires local evaluation: enable_local_evaluation and a secret_key or flag_definition_cache_provider"
+     }}
+  end
+
+  @doc """
   Reads the payload of a remote config feature flag by its key, with no distinct ID.
 
   Use it for a remote config flag, and always when the payload is encrypted:
@@ -752,10 +810,7 @@ defmodule PostHog.FeatureFlags do
   defp maybe_scope_remote_results(results, _keys), do: results
 
   defp local_evaluation_state(name, keys) do
-    registry = PostHog.Registry.registry_name(name)
-
-    if Process.whereis(registry) &&
-         GenServer.whereis(PostHog.Registry.via(name, __MODULE__.DefinitionLoader)) do
+    if definition_loader_running?(name) do
       __MODULE__.DefinitionLoader.evaluation_state(name, keys)
     else
       %{

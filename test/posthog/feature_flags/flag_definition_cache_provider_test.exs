@@ -91,6 +91,9 @@ defmodule PostHog.FeatureFlags.FlagDefinitionCacheProviderTest do
   end
 
   defp start_instance(name, provider, overrides \\ []) do
+    {poll_interval_ms, overrides} =
+      Keyword.pop(overrides, :feature_flags_poll_interval_ms, 60_000)
+
     cfg =
       [
         api_key: "token",
@@ -99,12 +102,13 @@ defmodule PostHog.FeatureFlags.FlagDefinitionCacheProviderTest do
         api_client_module: PostHog.API.Mock,
         test_mode: true,
         flag_definition_cache_provider: {Provider, provider},
-        feature_flags_poll_interval_ms: 60_000,
         flag_definition_cache_provider_timeout_ms: 20
       ]
       |> Keyword.merge(overrides)
       |> PostHog.Config.validate!()
       |> Map.put(:sender_pool_size, 1)
+      # Set after validation so tests can poll faster than the 5s minimum.
+      |> Map.put(:feature_flags_poll_interval_ms, poll_interval_ms)
 
     start_supervised!({PostHog.Supervisor, cfg})
   end
@@ -403,6 +407,13 @@ defmodule PostHog.FeatureFlags.FlagDefinitionCacheProviderTest do
       refute log =~ "definition refresh"
       refute_received {:provider_call, :decision}
       assert_receive {:provider_call, :read}
+
+      capture_log(fn ->
+        assert {:error, %PostHog.Error{message: message}} =
+                 PostHog.FeatureFlags.reload_feature_flags(name)
+
+        assert message == "definition cache provider read failed"
+      end)
 
       assert :ok = stop_supervised(name)
       assert_receive :shutdown

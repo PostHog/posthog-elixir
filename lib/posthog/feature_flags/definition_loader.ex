@@ -13,7 +13,8 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
       :supervisor_name,
       :feature_flags_poll_interval_ms,
       :flag_definition_request_timeout_ms,
-      :flag_definition_cache_provider_timeout_ms
+      :flag_definition_cache_provider_timeout_ms,
+      :monotonic_ms
     ]
     defstruct @enforce_keys ++ [flag_definition_cache_provider: nil]
   end
@@ -251,6 +252,8 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
   end
 
   @max_quota_backoff_ms 60_000
+  @initial_read_retry_backoff_ms 5_000
+  @max_read_retry_backoff_ms 60_000
 
   @type snapshot :: %{
           flags: [map()],
@@ -289,8 +292,12 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
   def refresh(name \\ PostHog), do: GenServer.call(via(name), :refresh, :infinity)
 
   @doc false
+  def monotonic_ms, do: System.monotonic_time(:millisecond)
+
+  @doc false
   def evaluation_state(name, keys) do
     state = readable_evaluation_state(name)
+    if read_retry_due_for_reader?(state), do: request_read_retry(name)
     {known_missing, known_present} = NegativeKnowledge.known(name, state.generation, keys)
 
     %{
@@ -315,6 +322,21 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
 
   @doc false
   def probe_started(name), do: NegativeKnowledge.probe_started(name)
+
+  # Checked against the published state so reads during the backoff, or while a
+  # retry is in flight, don't message the loader.
+  defp read_retry_due_for_reader?(%{next_read_retry_at: retry_at, monotonic_ms: monotonic_ms})
+       when is_integer(retry_at),
+       do: monotonic_ms.() >= retry_at
+
+  defp read_retry_due_for_reader?(_state), do: false
+
+  # Non-blocking: the loader rechecks the backoff, so concurrent due reads retry once.
+  defp request_read_retry(name) do
+    GenServer.cast(via(name), :read_retry)
+  catch
+    :exit, _reason -> :ok
+  end
 
   defp readable_evaluation_state(name) do
     state = cached_evaluation_state(name)
@@ -348,7 +370,8 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
     %{
       definitions: nil,
       generation: nil,
-      initial_load_complete?: true
+      initial_load_complete?: true,
+      next_read_retry_at: nil
     }
   end
 
@@ -367,13 +390,26 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
       timer_ref: nil,
       timer_generation: 0,
       quota_backoff_ms: nil,
+      refresh_result: :ok,
       initial_load_complete?: false,
+      loaded_once?: false,
+      last_failed_load_at: nil,
+      read_retry_backoff_ms: nil,
       # Flag key => {reason, definition} already warned about as never locally resolvable.
       warned_unresolvable_flags: %{},
       config: config
     }
 
     :ok = NegativeKnowledge.reset(config.supervisor_name, state.definition_generation)
+
+    if polling_disabled?(config) do
+      warning(
+        "posthog automatic feature flag definition polling is disabled " <>
+          "(feature_flags_poll_interval_ms is 0 or nil); definitions load once at startup and " <>
+          "refresh only when you call PostHog.FeatureFlags.reload_feature_flags/1"
+      )
+    end
+
     {:ok, publish_evaluation_state(state), {:continue, :initial_load}}
   end
 
@@ -390,6 +426,18 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
   def handle_call(:definitions, _from, state), do: {:reply, state.definitions, state}
   def handle_call(:ready?, _from, state), do: {:reply, not is_nil(state.definitions), state}
   def handle_call(:refresh, _from, state), do: {:reply, :ok, refresh_and_schedule(state)}
+
+  def handle_call(:reload, _from, state) do
+    state = refresh_and_schedule(state)
+    {:reply, state.refresh_result, state}
+  end
+
+  @impl GenServer
+  def handle_cast(:read_retry, state) do
+    if read_retry_due?(state),
+      do: {:noreply, refresh_and_schedule(state)},
+      else: {:noreply, state}
+  end
 
   @impl GenServer
   def handle_info({:refresh, generation}, %{timer_generation: generation} = state),
@@ -417,25 +465,69 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
   end
 
   defp refresh_and_schedule(state) do
-    state = invalidate_timer(state)
+    state = %{invalidate_timer(state) | refresh_result: :ok} |> clear_read_retry()
 
     state =
       try do
         refresh_state(state)
       rescue
         _exception ->
-          warning("definition refresh failed unexpectedly; keeping stale definitions")
-          state
+          fail(state, "definition refresh failed unexpectedly; keeping stale definitions")
       catch
         _kind, _reason ->
-          warning("definition refresh failed unexpectedly; keeping stale definitions")
-          state
+          fail(state, "definition refresh failed unexpectedly; keeping stale definitions")
       end
 
     state
+    |> track_load_attempt()
     |> schedule_refresh()
     |> publish_evaluation_state()
   end
+
+  # Unpublishes the pending read retry while this load is in flight.
+  defp clear_read_retry(%{last_failed_load_at: nil} = state), do: state
+
+  defp clear_read_retry(state),
+    do: publish_evaluation_state(%{state | last_failed_load_at: nil})
+
+  defp track_load_attempt(%{definitions: nil, loaded_once?: false} = state) do
+    backoff =
+      case state.read_retry_backoff_ms do
+        nil -> @initial_read_retry_backoff_ms
+        backoff -> min(backoff * 2, @max_read_retry_backoff_ms)
+      end
+
+    %{
+      state
+      | last_failed_load_at: state.config.monotonic_ms.(),
+        read_retry_backoff_ms: backoff
+    }
+  end
+
+  defp track_load_attempt(%{definitions: nil} = state), do: state
+  defp track_load_attempt(state), do: %{state | loaded_once?: true}
+
+  defp retry_on_read?(state),
+    do: polling_disabled?(state.config) and not state.loaded_once?
+
+  defp read_retry_due?(state) do
+    case next_read_retry_at(state) do
+      nil -> false
+      retry_at -> state.config.monotonic_ms.() >= retry_at
+    end
+  end
+
+  # A 429 sets a quota backoff, so a read retry waits for whichever backoff is longer.
+  defp next_read_retry_at(state) do
+    if retry_on_read?(state) and is_nil(state.definitions) and
+         is_integer(state.last_failed_load_at) do
+      state.last_failed_load_at + max(state.read_retry_backoff_ms, state.quota_backoff_ms || 0)
+    end
+  end
+
+  defguardp polling_disabled(interval) when interval in [0, nil]
+
+  defp polling_disabled?(config), do: polling_disabled(config.feature_flags_poll_interval_ms)
 
   defp publish_evaluation_state(state) do
     registry = PostHog.Registry.registry_name(state.config.supervisor_name)
@@ -450,7 +542,9 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
     %{
       definitions: state.definitions,
       generation: state.definition_generation,
-      initial_load_complete?: state.initial_load_complete?
+      initial_load_complete?: state.initial_load_complete?,
+      next_read_retry_at: next_read_retry_at(state),
+      monotonic_ms: state.config.monotonic_ms
     }
   end
 
@@ -458,6 +552,11 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
     cancel_timer(state.timer_ref)
     %{state | timer_ref: nil, timer_generation: state.timer_generation + 1}
   end
+
+  # Polling disabled: no recurring timer, not even for quota backoff.
+  defp schedule_refresh(%{config: %{feature_flags_poll_interval_ms: interval}} = state)
+       when polling_disabled(interval),
+       do: state
 
   defp schedule_refresh(state) do
     delay = state.quota_backoff_ms || state.config.feature_flags_poll_interval_ms
@@ -518,18 +617,21 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
   defp provider_read_failure(state, reason) do
     provider_warning(:get_flag_definitions, reason)
 
-    if recover_with_direct_fetch?(state), do: fetch_direct(state, false), else: state
+    if recover_with_direct_fetch?(state) do
+      fetch_direct(state, false)
+    else
+      %{state | refresh_result: refresh_error("definition cache provider read failed")}
+    end
   end
 
   defp recover_with_direct_fetch?(state),
     do: is_nil(state.definitions) and not is_nil(state.config.secret_key)
 
   defp fetch_direct(%{config: %{secret_key: nil}} = state, _store?) do
-    warning(
+    fail(
+      state,
       "definition refresh requires a secret_key to fetch from PostHog; keeping stale definitions"
     )
-
-    state
   end
 
   defp fetch_direct(state, store?) do
@@ -565,8 +667,7 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
         if store?, do: store_provider(state, complete), else: state
 
       :error ->
-        warning("definition refresh returned a malformed response; keeping stale definitions")
-        state
+        fail(state, "definition refresh returned a malformed response; keeping stale definitions")
     end
   end
 
@@ -577,38 +678,47 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
   end
 
   defp handle_response(state, {:ok, %{status: status}}, _store?) when status in [401, 402, 403] do
-    warning("definition refresh was rejected with HTTP #{status}; clearing local definitions")
+    state =
+      fail(
+        state,
+        "definition refresh was rejected with HTTP #{status}; clearing local definitions"
+      )
+
     %{state | definitions: nil, etag: nil, loaded_at: nil, quota_backoff_ms: nil}
   end
 
   defp handle_response(state, {:ok, %{status: 429}}, _store?) do
-    warning("definition refresh was quota limited with HTTP 429; keeping stale definitions")
+    state =
+      fail(state, "definition refresh was quota limited with HTTP 429; keeping stale definitions")
+
     %{state | quota_backoff_ms: next_quota_backoff(state)}
   end
 
   defp handle_response(state, {:ok, %{status: status}}, _store?) do
-    warning("definition refresh failed with HTTP #{status}; keeping stale definitions")
-    state
+    fail(state, "definition refresh failed with HTTP #{status}; keeping stale definitions")
   end
 
   defp handle_response(state, {:error, :timeout}, _store?) do
-    warning("definition refresh timed out; keeping stale definitions")
-    state
+    fail(state, "definition refresh timed out; keeping stale definitions")
   end
 
   defp handle_response(state, {:error, _reason}, _store?) do
     # Do not inspect custom-client failures: request terms may contain authorization headers.
-    warning("definition refresh request failed; keeping stale definitions")
-    state
+    fail(state, "definition refresh request failed; keeping stale definitions")
   end
 
   defp handle_response(state, _other, _store?) do
-    warning("definition refresh returned an unexpected response; keeping stale definitions")
-    state
+    fail(state, "definition refresh returned an unexpected response; keeping stale definitions")
   end
 
   defp next_quota_backoff(state) do
-    baseline = state.config.feature_flags_poll_interval_ms
+    # With polling disabled there is no poll interval, so read retries back off from a 30s baseline.
+    baseline =
+      case state.config.feature_flags_poll_interval_ms do
+        interval when polling_disabled(interval) -> 30_000
+        interval -> interval
+      end
+
     current = max(state.quota_backoff_ms || baseline, baseline)
     cap = max(@max_quota_backoff_ms, baseline * 8)
     current |> Kernel.*(2) |> max(baseline) |> min(cap)
@@ -863,9 +973,17 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
       feature_flags_poll_interval_ms: config.feature_flags_poll_interval_ms,
       flag_definition_request_timeout_ms: config.flag_definition_request_timeout_ms,
       flag_definition_cache_provider_timeout_ms: config.flag_definition_cache_provider_timeout_ms,
-      flag_definition_cache_provider: config.flag_definition_cache_provider
+      flag_definition_cache_provider: config.flag_definition_cache_provider,
+      monotonic_ms: Map.get(config, :flag_definition_monotonic_ms, &monotonic_ms/0)
     })
   end
+
+  defp fail(state, message) do
+    warning(message)
+    %{state | refresh_result: refresh_error(message)}
+  end
+
+  defp refresh_error(message), do: {:error, %PostHog.Error{message: message}}
 
   defp warning(message), do: Logger.warning(message, posthog_skip_capture: true)
 end
