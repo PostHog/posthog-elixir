@@ -425,6 +425,9 @@ defmodule PostHog.FeatureFlags.FlagDefinitionCacheProviderTest do
         assert message == "definition cache provider read failed"
       end)
 
+      assert_receive {:provider_call, :read}
+      refute_received {:provider_call, :decision}
+
       assert :ok = stop_supervised(name)
       assert_receive :shutdown
       refute_received :unexpected_api_fetch
