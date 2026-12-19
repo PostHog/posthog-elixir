@@ -610,18 +610,34 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
     end
   end
 
-  defp provider_cache_miss(%{definitions: nil} = state), do: fetch_direct(state, false)
-  defp provider_cache_miss(state), do: state
+  defp provider_cache_miss(state) do
+    cond do
+      recover_with_direct_fetch?(state) ->
+        fetch_direct(state, false)
+
+      is_nil(state.definitions) ->
+        %{
+          state
+          | refresh_result: refresh_error("definition cache provider returned no definitions")
+        }
+
+      true ->
+        state
+    end
+  end
 
   defp provider_read_failure(state, reason) do
     provider_warning(:get_flag_definitions, reason)
 
-    if is_nil(state.definitions) do
+    if recover_with_direct_fetch?(state) do
       fetch_direct(state, false)
     else
       %{state | refresh_result: refresh_error("definition cache provider read failed")}
     end
   end
+
+  defp recover_with_direct_fetch?(state),
+    do: is_nil(state.definitions) and not is_nil(state.config.secret_key)
 
   defp fetch_direct(%{config: %{secret_key: nil}} = state, _store?) do
     fail(

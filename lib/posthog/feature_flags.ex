@@ -120,7 +120,9 @@ defmodule PostHog.FeatureFlags do
   Returns `:ok` once the refreshed definitions are in use, including when
   PostHog answers that they have not changed. Returns
   `{:error, %PostHog.Error{}}` when the refresh fails, for example on an HTTP
-  error, a timeout, a quota-limited response or a malformed body. A failed
+  error, a timeout, a quota-limited response or a malformed body, or when a
+  client without a `secret_key` finds no definitions in an empty
+  `flag_definition_cache_provider` and has none loaded yet. A failed
   refresh keeps the loaded definitions, except that a 401, 402 or 403 response
   clears them. Returns `{:error, %PostHog.Error{}}` without a request when local
   evaluation is not running: the instance is disabled, `enable_local_evaluation`
