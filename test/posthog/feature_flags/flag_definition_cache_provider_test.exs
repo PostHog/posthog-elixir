@@ -418,13 +418,14 @@ defmodule PostHog.FeatureFlags.FlagDefinitionCacheProviderTest do
       refute_received {:provider_call, :decision}
       assert_receive {:provider_call, :read}
 
-      capture_log(fn ->
-        assert {:error, %PostHog.Error{message: message}} =
-                 PostHog.FeatureFlags.reload_feature_flags(name)
+      {result, reload_log} =
+        with_log(fn -> PostHog.FeatureFlags.reload_feature_flags(name) end)
 
-        assert message == "definition cache provider read failed"
-      end)
-
+      assert {:error, %PostHog.Error{message: message}} = result
+      assert message == "definition cache provider read failed"
+      assert reload_log =~ "definition cache provider get_flag_definitions failed (#{reason})"
+      refute reload_log =~ "secret_key"
+      refute reload_log =~ "definition refresh"
       assert_receive {:provider_call, :read}
       refute_received {:provider_call, :decision}
 
@@ -450,6 +451,7 @@ defmodule PostHog.FeatureFlags.FlagDefinitionCacheProviderTest do
     start_instance(name, provider, secret_key: nil)
     initial = DefinitionLoader.definitions(name)
     assert initial.property_matching_version == 2
+    assert_receive {:provider_call, :read}
 
     for {decision, read} <- [
           {false, nil},
@@ -461,6 +463,7 @@ defmodule PostHog.FeatureFlags.FlagDefinitionCacheProviderTest do
         ] do
       Agent.update(provider, &%{&1 | decision: decision, read: read})
       capture_log(fn -> assert :ok = DefinitionLoader.refresh(name) end)
+      assert_receive {:provider_call, :read}
       assert DefinitionLoader.definitions(name) == initial
       assert {:ok, result} = PostHog.FeatureFlags.evaluate_flags(name, "user")
       assert result.flags["stale"].locally_evaluated
@@ -476,6 +479,8 @@ defmodule PostHog.FeatureFlags.FlagDefinitionCacheProviderTest do
 
     assert result == :ok
     assert reload_log == ""
+    assert_receive {:provider_call, :read}
+    refute_received {:provider_call, :decision}
     assert DefinitionLoader.definitions(name) == initial
 
     assert :ok = stop_supervised(name)
