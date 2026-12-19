@@ -611,7 +611,19 @@ defmodule PostHog.FeatureFlags.DefinitionLoader do
   end
 
   defp provider_cache_miss(state) do
-    if recover_with_direct_fetch?(state), do: fetch_direct(state, false), else: state
+    cond do
+      recover_with_direct_fetch?(state) ->
+        fetch_direct(state, false)
+
+      is_nil(state.definitions) ->
+        %{
+          state
+          | refresh_result: refresh_error("definition cache provider returned no definitions")
+        }
+
+      true ->
+        state
+    end
   end
 
   defp provider_read_failure(state, reason) do

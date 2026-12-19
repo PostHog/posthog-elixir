@@ -373,6 +373,16 @@ defmodule PostHog.FeatureFlags.FlagDefinitionCacheProviderTest do
       refute_received {:provider_call, :decision}
       assert_receive {:provider_call, :read}
 
+      {result, reload_log} =
+        with_log(fn -> PostHog.FeatureFlags.reload_feature_flags(name) end)
+
+      assert {:error, %PostHog.Error{message: message}} = result
+      assert message == "definition cache provider returned no definitions"
+      assert reload_log == ""
+      assert_receive {:provider_call, :read}
+      refute_received {:provider_call, :decision}
+      refute DefinitionLoader.ready?(name)
+
       assert :ok = stop_supervised(name)
       assert_receive :shutdown
       refute_received :unexpected_api_fetch
@@ -455,6 +465,15 @@ defmodule PostHog.FeatureFlags.FlagDefinitionCacheProviderTest do
       refute_received :unexpected_api_fetch
       refute_received {:stored, _definitions}
     end
+
+    Agent.update(provider, &%{&1 | decision: false, read: nil})
+
+    {result, reload_log} =
+      with_log(fn -> PostHog.FeatureFlags.reload_feature_flags(name) end)
+
+    assert result == :ok
+    assert reload_log == ""
+    assert DefinitionLoader.definitions(name) == initial
 
     assert :ok = stop_supervised(name)
     assert_receive :shutdown
