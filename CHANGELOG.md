@@ -1,5 +1,11 @@
 # posthog
 
+## 2.29.1 — 2026-12-21
+
+### Patch changes
+
+- [39a4b55](https://github.com/posthog/posthog-elixir/commit/39a4b55d5e26989765d14ba3140a26e3932f6099) A flag definition cache provider miss or read failure on a client without a `secret_key` no longer logs that a `secret_key` is required. A miss keeps the current state silently, and a read failure logs only the provider warning. `PostHog.FeatureFlags.reload_feature_flags/1` still returns an error when such a miss leaves no definitions loaded. — Thanks @marandaneto!
+
 ## 2.29.0 — 2026-12-18
 
 ### Minor changes
