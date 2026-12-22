@@ -887,8 +887,6 @@ defmodule PostHog.HandlerTest do
                event: "$exception",
                properties: %{
                  genserver_name: "#PID<" <> _,
-                 genserver_state: nil,
-                 genserver_last_message: [:run, _fun_name],
                  genserver_process_label: :undefined,
                  genserver_client: "#PID<" <> _,
                  "$exception_list": [
@@ -1014,8 +1012,6 @@ defmodule PostHog.HandlerTest do
                event: "$exception",
                properties: %{
                  genserver_name: "#PID<" <> _,
-                 genserver_state: nil,
-                 genserver_last_message: [:run, _fun_name],
                  genserver_process_label: :undefined,
                  genserver_client: "#PID<" <> _,
                  "$exception_list": [
@@ -1103,8 +1099,6 @@ defmodule PostHog.HandlerTest do
                event: "$exception",
                properties: %{
                  genserver_name: "#PID<" <> _,
-                 genserver_state: :no_state,
-                 genserver_last_message: [:run, _fun_name],
                  genserver_process_label: :undefined,
                  genserver_client: "#PID<" <> _,
                  "$exception_list": [
@@ -1148,8 +1142,6 @@ defmodule PostHog.HandlerTest do
                event: "$exception",
                properties: %{
                  genserver_name: "#PID<" <> _,
-                 genserver_state: nil,
-                 genserver_last_message: [:run, _fun_name],
                  genserver_process_label: :undefined,
                  genserver_client: "#PID<" <> _,
                  "$exception_list": [
@@ -1166,6 +1158,208 @@ defmodule PostHog.HandlerTest do
                  ]
                }
              } = event
+    end
+  end
+
+  describe "crashed process state and messages" do
+    @secret "sk_live_crash_report_secret"
+
+    defp crash_genserver do
+      {:ok, pid} = LoggerHandlerKit.GenServer.start(%{api_key: @secret})
+
+      try do
+        # The test server has no clause for a three-item message, so this
+        # crashes it with the secret as its last message.
+        GenServer.call(pid, {:run, fn -> :ok end, @secret})
+      catch
+        :exit, _ -> :ok
+      end
+    end
+
+    defp crash_gen_statem do
+      {:ok, pid} = LoggerHandlerKit.GenStatem.start(%{api_key: @secret})
+
+      try do
+        :gen_statem.call(pid, {:run, fn -> raise "oops" end})
+      catch
+        :exit, _ -> :ok
+      end
+    end
+
+    defp dump(events), do: inspect(events, limit: :infinity, printable_limit: :infinity)
+
+    test "genserver state and last message are not sent by default", %{
+      handler_ref: ref,
+      config: %{supervisor_name: supervisor_name}
+    } do
+      crash_genserver()
+      LoggerHandlerKit.Assert.assert_logged(ref)
+
+      assert [%{event: "$exception", properties: properties}] = all_captured(supervisor_name)
+      refute Map.has_key?(properties, :genserver_state)
+      refute Map.has_key?(properties, :genserver_last_message)
+      refute dump(properties) =~ @secret
+
+      unless pre_19?() do
+        assert %{genserver_name: "#PID<" <> _, "$exception_list": [_, reporter]} = properties
+        assert %{type: "GenServer terminating", value: "GenServer #PID<" <> rest} = reporter
+        assert String.ends_with?(rest, " terminating")
+      end
+    end
+
+    test "gen_statem state, queue and postponed events are not sent by default", %{
+      handler_ref: ref,
+      config: %{supervisor_name: supervisor_name}
+    } do
+      crash_gen_statem()
+      LoggerHandlerKit.Assert.assert_logged(ref)
+
+      assert [%{event: "$exception", properties: properties}] = all_captured(supervisor_name)
+      refute Map.has_key?(properties, :gen_statem_state)
+      refute Map.has_key?(properties, :gen_statem_queue)
+      refute Map.has_key?(properties, :gen_statem_postponed)
+      refute dump(properties) =~ @secret
+
+      unless pre_19?() do
+        assert %{gen_statem_name: "#PID<" <> _, "$exception_list": [_, reporter]} = properties
+        assert %{type: ":gen_statem terminating", value: ":gen_statem #PID<" <> rest} = reporter
+        assert String.ends_with?(rest, " terminating")
+      end
+    end
+
+    @tag config: [metadata: [:genserver_state, :genserver_last_message]]
+    test "listed genserver keys are sent, and the report text stays short", %{
+      handler_ref: ref,
+      config: %{supervisor_name: supervisor_name}
+    } do
+      crash_genserver()
+      LoggerHandlerKit.Assert.assert_logged(ref)
+
+      assert [%{properties: properties}] = all_captured(supervisor_name)
+
+      unless pre_19?() do
+        assert %{
+                 genserver_state: %{api_key: @secret},
+                 genserver_last_message: [:run, _fun, @secret],
+                 "$exception_list": [_, reporter]
+               } = properties
+
+        refute reporter.value =~ @secret
+        refute reporter.value =~ "\n"
+      end
+    end
+
+    @tag config: [metadata: [:genserver_state]]
+    test "only the listed genserver key is sent", %{
+      handler_ref: ref,
+      config: %{supervisor_name: supervisor_name}
+    } do
+      crash_genserver()
+      LoggerHandlerKit.Assert.assert_logged(ref)
+
+      assert [%{properties: properties}] = all_captured(supervisor_name)
+      refute Map.has_key?(properties, :genserver_last_message)
+
+      unless pre_19?() do
+        assert %{genserver_state: %{api_key: @secret}} = properties
+      end
+    end
+
+    @tag config: [metadata: :all]
+    test "state, last message and report text are sent with metadata :all", %{
+      handler_ref: ref,
+      config: %{supervisor_name: supervisor_name}
+    } do
+      crash_genserver()
+      LoggerHandlerKit.Assert.assert_logged(ref)
+
+      assert [%{properties: properties}] = all_captured(supervisor_name)
+
+      unless pre_19?() do
+        assert %{
+                 genserver_state: %{api_key: @secret},
+                 genserver_last_message: [:run, _fun, @secret],
+                 "$exception_list": [_, %{value: value}]
+               } = properties
+
+        assert value =~ "Last message"
+        assert value =~ @secret
+      end
+    end
+
+    @tag config: [metadata: [:gen_statem_state, :gen_statem_queue, :gen_statem_postponed]]
+    test "listed gen_statem keys are sent, and the report text stays short", %{
+      handler_ref: ref,
+      config: %{supervisor_name: supervisor_name}
+    } do
+      crash_gen_statem()
+      LoggerHandlerKit.Assert.assert_logged(ref)
+
+      assert [%{properties: properties}] = all_captured(supervisor_name)
+
+      unless pre_19?() do
+        assert %{
+                 gen_statem_state: [:started, %{api_key: @secret}],
+                 gen_statem_queue: [%{call: _, run: _}],
+                 gen_statem_postponed: [],
+                 "$exception_list": [_, reporter]
+               } = properties
+
+        refute reporter.value =~ @secret
+      end
+    end
+
+    test "task arguments are not sent by default", %{
+      handler_ref: ref,
+      config: %{supervisor_name: supervisor_name}
+    } do
+      {:ok, supervisor} = Task.Supervisor.start_link()
+
+      supervisor
+      |> Task.Supervisor.async_nolink(Kernel, :apply, [fn _ -> raise "oops" end, [@secret]])
+      |> Task.yield()
+
+      LoggerHandlerKit.Assert.assert_logged(ref)
+
+      assert [%{properties: properties}] = all_captured(supervisor_name)
+      refute dump(properties) =~ @secret
+
+      unless pre_19?() do
+        assert %{"$exception_list": [_, %{type: "Task terminating", value: "Task #PID<" <> _}]} =
+                 properties
+      end
+    end
+
+    @tag handle_sasl_reports: true
+    test "process dictionary and mailbox are not sent by default", %{
+      handler_ref: ref,
+      config: %{supervisor_name: supervisor_name}
+    } do
+      callers = [self() | Process.get(:"$callers") || []]
+
+      pid =
+        :proc_lib.spawn(fn ->
+          Process.put(:"$callers", callers)
+          Process.put(:db_password, @secret)
+          send(self(), {:token, @secret})
+          raise "oops"
+        end)
+
+      monitor = Process.monitor(pid)
+      assert_receive {:DOWN, ^monitor, _, _, _}
+      LoggerHandlerKit.Assert.assert_logged(ref)
+
+      assert [%{properties: properties}] = all_captured(supervisor_name)
+      refute dump(properties) =~ @secret
+
+      unless pre_19?() do
+        assert %{
+                 "$exception_list": [
+                   _,
+                   %{type: "Process terminating", value: "Process #PID<" <> _}
+                 ]
+               } = properties
+      end
     end
   end
 
@@ -1228,17 +1422,9 @@ defmodule PostHog.HandlerTest do
                event: "$exception",
                properties: %{
                  gen_statem_name: "#PID<" <> _,
-                 gen_statem_state: [:started, nil],
-                 gen_statem_queue: [
-                   %{
-                     call: _,
-                     run: _
-                   }
-                 ],
                  gen_statem_client: "#PID<" <> _,
                  gen_statem_process_label: :undefined,
                  gen_statem_callback_mode: :state_functions,
-                 gen_statem_postponed: [],
                  gen_statem_state_enter: false,
                  "$exception_list": [
                    %{

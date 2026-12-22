@@ -89,7 +89,7 @@ defmodule PostHog.Handler do
         end
       end)
       |> Map.drop(["$exception_list"])
-      |> enrich_metadata(log_event)
+      |> enrich_metadata(log_event, config.metadata)
       |> maybe_update_file_key()
 
     Context.get(config.supervisor_name, "$exception")
@@ -155,7 +155,7 @@ defmodule PostHog.Handler do
   end
 
   defp exception(log_event, config) do
-    [&type/1, &value/1, &stacktrace(&1, config.in_app_modules, config)]
+    [&type/1, &value(&1, config.metadata), &stacktrace(&1, config.in_app_modules, config)]
     |> Enum.reduce(
       %{
         mechanism: %{handled: not Map.has_key?(log_event.meta, :crash_reason), type: "generic"}
@@ -228,6 +228,26 @@ defmodule PostHog.Handler do
 
   defp do_type(%{msg: {io_format, data}}),
     do: io_format |> :io_lib.format(data) |> IO.chardata_to_string()
+
+  # These reports print the process state, messages, arguments and dictionary.
+  # The reason and stack trace are already in the entry built from
+  # `crash_reason`, so only the first line is kept.
+  @crash_report_labels [
+    {:gen_server, :terminate},
+    {:gen_statem, :terminate},
+    {:gen_event, :terminate},
+    {Task.Supervisor, :terminating},
+    {:proc_lib, :crash}
+  ]
+
+  defp value(%{meta: meta, msg: {:report, %{label: label}}} = log_event, allowed)
+       when label in @crash_report_labels and allowed != :all and
+              not is_map_key(meta, :crash_reason) do
+    %{value: text} = value(log_event)
+    %{value: text |> String.split("\n", parts: 2) |> hd()}
+  end
+
+  defp value(log_event, _allowed), do: value(log_event)
 
   defp value(%{meta: %{crash_reason: {reason, _stacktrace}}}) when is_exception(reason),
     do: %{value: Exception.message(reason)}
@@ -377,7 +397,17 @@ defmodule PostHog.Handler do
 
   defp maybe_update_file_key(metadata), do: metadata
 
-  defp enrich_metadata(metadata, log_event) do
+  # Process state and messages routinely hold credentials and user data, so
+  # they are sent only when the `:metadata` option asks for them.
+  @crash_report_payload_keys [
+    :genserver_state,
+    :genserver_last_message,
+    :gen_statem_state,
+    :gen_statem_queue,
+    :gen_statem_postponed
+  ]
+
+  defp enrich_metadata(metadata, log_event, allowed) do
     [
       :genserver_name,
       :genserver_state,
@@ -396,6 +426,9 @@ defmodule PostHog.Handler do
       :gen_statem_postponed,
       :gen_statem_state_enter
     ]
+    |> Enum.reject(fn key ->
+      key in @crash_report_payload_keys and allowed != :all and key not in allowed
+    end)
     |> Enum.reduce(metadata, fn key, acc ->
       key |> extract_extra_meta(log_event) |> Map.merge(acc)
     end)
