@@ -36,8 +36,9 @@ defmodule PostHog.FeatureFlags.Evaluations do
   ## Enriching captures
 
   Call `PostHog.FeatureFlags.set_in_context/2` to copy the snapshot's
-  `$feature/<key>` properties into the per-process context. Any subsequent `PostHog.capture/3` automatically picks them up — no
-  additional `/flags` request, and the values match what you branched on.
+  `$feature/<key>` properties into the per-process context. Any subsequent
+  `PostHog.capture/3` automatically picks them up — no additional `/flags`
+  request, and the values match what you branched on.
 
       PostHog.FeatureFlags.set_in_context(snapshot)
       PostHog.capture("page_viewed", %{distinct_id: "user-123"})

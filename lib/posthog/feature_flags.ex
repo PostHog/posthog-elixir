@@ -833,8 +833,8 @@ defmodule PostHog.FeatureFlags do
   end
 
   @doc """
-  Copies a snapshot's `$feature/<key>` properties
-  into the default per-process PostHog context.
+  Copies a snapshot's `$feature/<key>` properties into the default per-process
+  PostHog context.
 
   ## Parameters
 
@@ -868,8 +868,8 @@ defmodule PostHog.FeatureFlags do
     do: set_in_context(PostHog, snapshot)
 
   @doc """
-  Copies a snapshot's `$feature/<key>` properties
-  into a named PostHog instance's per-process context.
+  Copies a snapshot's `$feature/<key>` properties into a named PostHog
+  instance's per-process context.
 
   ## Parameters
 
