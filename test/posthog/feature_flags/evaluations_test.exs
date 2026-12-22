@@ -378,7 +378,7 @@ defmodule PostHog.FeatureFlags.EvaluationsTest do
       assert %{"code" => "condition_match"} = properties[:"$feature_flag_reason"]
       assert properties[:"$feature_flag_request_id"] == "req-abc"
       assert properties[:"$feature_flag_evaluated_at"] == 1_700_000_000
-      assert properties[:"$feature_flag_payload"] == %{"copy" => "hi"}
+      refute Map.has_key?(properties, :"$feature_flag_payload")
       assert properties[:"$feature_flag_has_experiment"] == true
       assert properties[:locally_evaluated] == false
       assert properties["$feature/variant-flag"] == "control"
@@ -587,20 +587,21 @@ defmodule PostHog.FeatureFlags.EvaluationsTest do
       assert properties["$feature/disabled-flag"] == false
     end
 
-    test "produces $active_feature_flags sorted, enabled-only", %{snapshot: snapshot} do
+    test "omits $active_feature_flags", %{snapshot: snapshot} do
       properties = Evaluations.event_properties(snapshot)
 
-      assert properties[:"$active_feature_flags"] == ["boolean-flag", "variant-flag"]
+      refute Map.has_key?(properties, :"$active_feature_flags")
+      refute Map.has_key?(properties, "$active_feature_flags")
     end
 
-    test "omits $active_feature_flags when no flag is enabled" do
+    test "keeps an empty-string variant as the $feature/<key> value" do
       expect(API.Mock, :request, fn _client, _method, _url, _opts ->
         {:ok,
          %{
            status: 200,
            body: %{
              "flags" => %{
-               "off" => %{"enabled" => false, "key" => "off"}
+               "legacy-ui" => %{"enabled" => true, "key" => "legacy-ui", "variant" => ""}
              }
            }
          }}
@@ -609,13 +610,12 @@ defmodule PostHog.FeatureFlags.EvaluationsTest do
       {:ok, snapshot} = FeatureFlags.evaluate_flags("foo")
       properties = Evaluations.event_properties(snapshot)
 
-      refute Map.has_key?(properties, :"$active_feature_flags")
-      assert properties["$feature/off"] == false
+      assert properties == %{"$feature/legacy-ui" => ""}
     end
   end
 
   describe "set_in_context/2" do
-    test "merges $feature/<key> and $active_feature_flags into the context" do
+    test "merges $feature/<key> into the context without $active_feature_flags" do
       expect(API.Mock, :request, fn _client, _method, _url, _opts ->
         {:ok, stub_flags_response()}
       end)
@@ -627,7 +627,7 @@ defmodule PostHog.FeatureFlags.EvaluationsTest do
       assert context["$feature/boolean-flag"] == true
       assert context["$feature/variant-flag"] == "control"
       assert context["$feature/disabled-flag"] == false
-      assert context[:"$active_feature_flags"] == ["boolean-flag", "variant-flag"]
+      refute Map.has_key?(context, :"$active_feature_flags")
     end
 
     test "captures triggered after set_in_context attach the snapshot's properties" do
@@ -650,7 +650,26 @@ defmodule PostHog.FeatureFlags.EvaluationsTest do
 
       assert properties["$feature/boolean-flag"] == true
       assert properties["$feature/variant-flag"] == "control"
-      assert properties[:"$active_feature_flags"] == ["boolean-flag", "variant-flag"]
+      refute Map.has_key?(properties, :"$active_feature_flags")
+    end
+
+    test "captures keep a caller-supplied $active_feature_flags unchanged" do
+      expect(API.Mock, :request, fn _client, _method, _url, _opts ->
+        {:ok, stub_flags_response()}
+      end)
+
+      {:ok, snapshot} = FeatureFlags.evaluate_flags("foo")
+      :ok = FeatureFlags.set_in_context(snapshot)
+
+      :ok =
+        PostHog.capture("page_viewed", %{
+          distinct_id: "foo",
+          "$active_feature_flags": ["custom"]
+        })
+
+      assert [%{event: "page_viewed", properties: properties}] = all_captured()
+      assert properties[:"$active_feature_flags"] == ["custom"]
+      assert properties["$feature/variant-flag"] == "control"
     end
 
     test "does not trigger an additional /flags request when capturing" do
