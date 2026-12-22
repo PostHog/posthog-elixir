@@ -128,7 +128,7 @@ defmodule PostHog.Config.Schema do
         type: {:or, [{:list, :atom}, {:in, [:all]}]},
         default: [],
         doc:
-          "List of Logger metadata keys to include in event properties. Set to `:all` to include all metadata. This only affects Error Tracking events. The state and messages of a crashed process (`:genserver_state`, `:genserver_last_message`, `:gen_statem_state`, `:gen_statem_queue`, `:gen_statem_postponed`) are also sent only when listed here or with `:all`, because they can hold credentials. The full text of an OTP crash report, which prints the same data plus task arguments and the process dictionary, is sent only with `:all`."
+          "List of Logger metadata keys to include in event properties. Set to `:all` to include all metadata. This only affects Error Tracking events. The state and messages of a crashed process (`:genserver_state`, `:genserver_last_message`, `:gen_statem_state`, `:gen_statem_queue`, `:gen_statem_postponed`) are also sent only when listed here or with `:all`, because they can hold credentials. The full text of an OTP crash report, which prints the same data plus task arguments and the process dictionary, is sent only with `:all`. The same goes for the arguments and bad return values in an exit reason, and for the child start arguments in a supervisor report."
       ],
       capture_level: [
         type: {:or, [{:in, Logger.levels()}, nil]},

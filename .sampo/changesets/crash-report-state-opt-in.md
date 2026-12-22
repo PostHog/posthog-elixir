@@ -5,8 +5,10 @@ hex/posthog: minor
 **Breaking change:** Error Tracking no longer sends the state and messages of a crashed process by default, because they can hold credentials.
 
 - The properties `genserver_state`, `genserver_last_message`, `gen_statem_state`, `gen_statem_queue` and `gen_statem_postponed` are now sent only when listed in the `:metadata` option, or with `metadata: :all`.
-- The text of an OTP crash report is cut to its first line, for example `GenServer #PID<0.1.0> terminating`. Task arguments, the process dictionary and the mailbox are no longer sent. The full text is sent only with `metadata: :all`.
-- The exception type, message and stack trace are unchanged.
+- The text of an OTP crash report is cut to its first line, for example `GenServer #PID<0.1.0> terminating`. Task arguments, the process dictionary and the mailbox are no longer sent. The full text is sent only with `metadata: :all`. Existing issues for Task crashes may be grouped into a new issue once after upgrading, because this text is part of their fingerprint.
+- An exit reason no longer prints call arguments or a bad return value, which can hold messages and the process state. `exited in: GenServer.call(pid, message, 5000)` becomes `exited in: GenServer.call/3`, arguments in the stack trace of a nested exit become an arity, and `bad return value: {...}` becomes `bad return value`. The same applies to `bad call` and `bad cast`. Existing issues for these exits may be grouped into a new issue once after upgrading. The full reason is sent only with `metadata: :all`.
+- A supervisor report no longer includes the `Start Call:` line and the lines after it, because the line prints the child's start arguments. The full report is sent only with `metadata: :all`.
+- The type, message and stack trace of an exception are unchanged.
 
 To get the properties back, list the ones you need:
 

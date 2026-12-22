@@ -155,7 +155,11 @@ defmodule PostHog.Handler do
   end
 
   defp exception(log_event, config) do
-    [&type/1, &value(&1, config.metadata), &stacktrace(&1, config.in_app_modules, config)]
+    [
+      &type(&1, config.metadata),
+      &value(&1, config.metadata),
+      &stacktrace(&1, config.in_app_modules, config)
+    ]
     |> Enum.reduce(
       %{
         mechanism: %{handled: not Map.has_key?(log_event.meta, :crash_reason), type: "generic"}
@@ -166,7 +170,13 @@ defmodule PostHog.Handler do
     )
   end
 
-  defp type(log_event) do
+  defp type(%{meta: %{crash_reason: {reason, _}}}, allowed)
+       when not is_exception(reason) and not is_tuple(reason)
+       when not is_exception(reason) and elem(reason, 0) != :nocatch do
+    %{type: "** (exit) " <> (reason |> format_exit(allowed) |> first_line())}
+  end
+
+  defp type(log_event, _allowed) do
     log_event
     |> do_type()
     |> String.split("\n")
@@ -247,7 +257,71 @@ defmodule PostHog.Handler do
     %{value: text |> String.split("\n", parts: 2) |> hd()}
   end
 
+  defp value(%{meta: %{crash_reason: {reason, _}}}, allowed)
+       when not is_exception(reason) and not is_tuple(reason)
+       when not is_exception(reason) and elem(reason, 0) != :nocatch do
+    %{value: format_exit(reason, allowed)}
+  end
+
+  # Supervisor reports print the child's start arguments after the exit reason,
+  # so the text is cut there. Older Elixir versions hand them over as text
+  # instead of a report.
+  defp value(%{msg: {:report, %{label: {:supervisor, _}}}} = log_event, allowed)
+       when allowed != :all do
+    log_event |> value() |> drop_start_call()
+  end
+
+  defp value(%{msg: {:string, _}, meta: %{domain: [:otp, :sasl | _]} = meta} = log_event, allowed)
+       when allowed != :all and not is_map_key(meta, :crash_reason) do
+    log_event |> value() |> drop_start_call()
+  end
+
   defp value(log_event, _allowed), do: value(log_event)
+
+  defp drop_start_call(%{value: text}) do
+    %{value: text |> String.split("\nStart Call: ", parts: 2) |> hd()}
+  end
+
+  defp first_line(text), do: text |> String.split("\n", parts: 2) |> hd()
+
+  # `Exception.format_exit/1` prints the arguments of a failed call, the arguments
+  # in a stack trace and the value of a bad return. Those hold messages and
+  # process state, so they are replaced by the arity or left out.
+  defp format_exit(reason, :all), do: Exception.format_exit(reason)
+
+  defp format_exit({:shutdown, {:failed_to_start_child, child, {:EXIT, reason}}}, allowed),
+    do: format_start_child(child, reason, allowed)
+
+  defp format_exit({:shutdown, {:failed_to_start_child, child, reason}}, allowed),
+    do: format_start_child(child, reason, allowed)
+
+  defp format_exit({:bad_return_value, _value}, _allowed), do: "bad return value"
+  defp format_exit({:bad_call, _request}, _allowed), do: "bad call"
+  defp format_exit({:bad_cast, _request}, _allowed), do: "bad cast"
+
+  defp format_exit({reason, [_ | _] = stacktrace}, _allowed),
+    do: Exception.format_exit({reason, Enum.map(stacktrace, &drop_frame_arguments/1)})
+
+  defp format_exit({reason, {module, function, args}}, allowed)
+       when is_atom(module) and is_atom(function) and is_list(args) do
+    "exited in: " <>
+      Exception.format_mfa(module, function, length(args)) <>
+      "\n    ** (EXIT) " <> indent(format_exit(reason, allowed))
+  end
+
+  defp format_exit(reason, _allowed), do: Exception.format_exit(reason)
+
+  defp format_start_child(child, reason, allowed) do
+    "shutdown: failed to start child: " <>
+      inspect(child) <> "\n    ** (EXIT) " <> indent(format_exit(reason, allowed))
+  end
+
+  defp drop_frame_arguments({module, function, args, location}) when is_list(args),
+    do: {module, function, length(args), location}
+
+  defp drop_frame_arguments(frame), do: frame
+
+  defp indent(text), do: String.replace(text, "\n", "\n    ")
 
   defp value(%{meta: %{crash_reason: {reason, _stacktrace}}}) when is_exception(reason),
     do: %{value: Exception.message(reason)}
