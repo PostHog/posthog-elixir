@@ -1,5 +1,24 @@
 ---
-hex/posthog: patch
+hex/posthog: minor
 ---
 
-Error tracking no longer sends the state and messages of a crashed process by default, because they can hold credentials. `genserver_state`, `genserver_last_message`, `gen_statem_state`, `gen_statem_queue` and `gen_statem_postponed` are now sent only when listed in the `:metadata` option or with `metadata: :all`. The text of an OTP crash report is cut to its first line unless `metadata: :all` is set, so task arguments, the process dictionary and the mailbox are no longer sent either. The exception type, message and stack trace are unchanged.
+**Breaking change:** Error Tracking no longer sends the state and messages of a crashed process by default, because they can hold credentials.
+
+- The properties `genserver_state`, `genserver_last_message`, `gen_statem_state`, `gen_statem_queue` and `gen_statem_postponed` are now sent only when listed in the `:metadata` option, or with `metadata: :all`.
+- The text of an OTP crash report is cut to its first line, for example `GenServer #PID<0.1.0> terminating`. Task arguments, the process dictionary and the mailbox are no longer sent. The full text is sent only with `metadata: :all`.
+- The exception type, message and stack trace are unchanged.
+
+To get the properties back, list the ones you need:
+
+```elixir
+config :posthog,
+  metadata: [
+    :genserver_state,
+    :genserver_last_message,
+    :gen_statem_state,
+    :gen_statem_queue,
+    :gen_statem_postponed
+  ]
+```
+
+To restore the previous behavior in full, including the crash report text, set `metadata: :all`. This also sends every other Logger metadata key.
