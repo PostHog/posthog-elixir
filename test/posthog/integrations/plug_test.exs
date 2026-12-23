@@ -29,6 +29,11 @@ defmodule PostHog.Integrations.PlugTest do
     plug(:match)
     plug(:dispatch)
 
+    get "/call_exit" do
+      GenServer.call(MyApp.Missing, {:token, "sk_live_plug_secret"})
+      conn
+    end
+
     forward("/", to: LoggerHandlerKit.Plug)
   end
 
@@ -534,6 +539,23 @@ defmodule PostHog.Integrations.PlugTest do
                  ]
                } = properties
       end
+    end
+  end
+
+  for web_server <- [Bandit, Plug.Cowboy] do
+    @web_server web_server
+    test "#{inspect(web_server)}: call arguments are not sent in the request log", %{
+      handler_ref: ref
+    } do
+      LoggerHandlerKit.Act.plug_error(:call_exit, @web_server, MyRouter)
+      LoggerHandlerKit.Assert.assert_logged(ref)
+
+      # Bandit logs that it started first.
+      if @web_server == Bandit, do: LoggerHandlerKit.Assert.assert_logged(ref)
+
+      assert [%{properties: %{"$exception_list": exceptions}}] = all_captured(@supervisor_name)
+      refute inspect(exceptions, limit: :infinity) =~ "sk_live_plug_secret"
+      assert inspect(exceptions) =~ "GenServer.call(MyApp.Missing, ...)"
     end
   end
 

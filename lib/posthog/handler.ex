@@ -110,14 +110,33 @@ defmodule PostHog.Handler do
     |> Map.merge(properties)
   end
 
+  defguardp is_exit_reason(reason)
+            when not is_exception(reason) and
+                   (not is_tuple(reason) or elem(reason, 0) != :nocatch)
+
   if Version.match?(System.version(), ">= 1.19.0") do
+    # Web servers such as Bandit and Cowboy print the exit reason in their own
+    # log text, so the reporter entry keeps the reason to trim it there too.
+    defp to_reporter_meta(meta, crash_reporter?) do
+      {crash_reason, meta} = Map.pop(meta, :crash_reason)
+      meta = if crash_reporter?, do: Map.put(meta, :__posthog_crash_reporter__, true), else: meta
+
+      case crash_reason do
+        {reason, _} when is_exit_reason(reason) ->
+          Map.put(meta, :__posthog_exit_reason__, reason)
+
+        _ ->
+          meta
+      end
+    end
+
     # Reports, such as GenServer crash, should be seen as downstream effects of
     # initial exceptions
     defp exceptions(%{meta: %{crash_reason: _}, msg: {:report, _}} = log_event, config) do
       initial_exception = exception(log_event, config)
 
       reporter_exception =
-        log_event |> Map.update!(:meta, &Map.delete(&1, :crash_reason)) |> exception(config)
+        log_event |> Map.update!(:meta, &to_reporter_meta(&1, false)) |> exception(config)
 
       [initial_exception, reporter_exception]
     end
@@ -141,9 +160,7 @@ defmodule PostHog.Handler do
       # than the logging call site would.
       reporter_exception =
         log_event
-        |> Map.update!(:meta, fn meta ->
-          meta |> Map.delete(:crash_reason) |> Map.put(:__posthog_crash_reporter__, true)
-        end)
+        |> Map.update!(:meta, &to_reporter_meta(&1, true))
         |> exception(config)
 
       [reporter_exception, initial_exception]
@@ -152,6 +169,22 @@ defmodule PostHog.Handler do
 
   defp exceptions(log_event, config) do
     [exception(log_event, config)]
+  end
+
+  # When the text does not hold the reason as `Exception.format_exit/1` prints
+  # it, only the first line is kept, since the reason may be printed another way.
+  defp scrub_exit_text(text, reason, allowed) do
+    full = Exception.format_exit(reason)
+
+    case format_exit(reason, allowed) do
+      ^full ->
+        text
+
+      trimmed ->
+        if String.contains?(text, full),
+          do: String.replace(text, full, trimmed),
+          else: first_line(text)
+    end
   end
 
   defp exception(log_event, config) do
@@ -168,11 +201,31 @@ defmodule PostHog.Handler do
         Map.merge(acc, fun.(log_event))
       end
     )
+    |> scrub_exit_reason(log_event.meta, config.metadata)
   end
 
-  defp type(%{meta: %{crash_reason: {reason, _}}}, allowed)
-       when not is_exception(reason) and not is_tuple(reason)
-       when not is_exception(reason) and elem(reason, 0) != :nocatch do
+  # `type` is the first line of the text, so it holds the reason only when the
+  # reason starts on that line.
+  defp scrub_exit_reason(exception, %{__posthog_exit_reason__: reason}, allowed)
+       when allowed != :all do
+    full = Exception.format_exit(reason)
+
+    case format_exit(reason, allowed) do
+      ^full ->
+        exception
+
+      trimmed ->
+        %{
+          exception
+          | type: String.replace(exception.type, first_line(full), first_line(trimmed)),
+            value: scrub_exit_text(exception.value, reason, allowed)
+        }
+    end
+  end
+
+  defp scrub_exit_reason(exception, _meta, _allowed), do: exception
+
+  defp type(%{meta: %{crash_reason: {reason, _}}}, allowed) when is_exit_reason(reason) do
     %{type: "** (exit) " <> (reason |> format_exit(allowed) |> first_line())}
   end
 
@@ -257,32 +310,65 @@ defmodule PostHog.Handler do
     %{value: text |> String.split("\n", parts: 2) |> hd()}
   end
 
-  defp value(%{meta: %{crash_reason: {reason, _}}}, allowed)
-       when not is_exception(reason) and not is_tuple(reason)
-       when not is_exception(reason) and elem(reason, 0) != :nocatch do
+  defp value(%{meta: %{crash_reason: {reason, _}}}, allowed) when is_exit_reason(reason) do
     %{value: format_exit(reason, allowed)}
   end
 
   # Supervisor reports print the child's start arguments after the exit reason,
-  # so the text is cut there. Older Elixir versions hand them over as text
-  # instead of a report.
-  defp value(%{msg: {:report, %{label: {:supervisor, _}}}} = log_event, allowed)
+  # so the text is cut there.
+  defp value(%{msg: {:report, %{label: {:supervisor, _}} = report}} = log_event, allowed)
        when allowed != :all do
-    log_event |> value() |> drop_start_call()
+    %{value: text} = value(log_event)
+
+    text =
+      case report do
+        %{report: [_ | _] = entries} ->
+          case List.keyfind(entries, :reason, 0) do
+            {:reason, reason} -> scrub_exit_text(text, reason, allowed)
+            nil -> text
+          end
+
+        _ ->
+          text
+      end
+
+    %{value: drop_start_call(text)}
   end
 
+  # Older Elixir versions hand supervisor reports over as text, so the exit
+  # reason cannot be trimmed and is cut with the start arguments.
   defp value(%{msg: {:string, _}, meta: %{domain: [:otp, :sasl | _]} = meta} = log_event, allowed)
        when allowed != :all and not is_map_key(meta, :crash_reason) do
-    log_event |> value() |> drop_start_call()
+    %{value: text} = value(log_event)
+    %{value: text |> String.split("\n** (exit) ", parts: 2) |> hd() |> drop_start_call()}
   end
 
   defp value(log_event, _allowed), do: value(log_event)
 
-  defp drop_start_call(%{value: text}) do
-    %{value: text |> String.split("\nStart Call: ", parts: 2) |> hd()}
+  defp drop_start_call(text) do
+    text |> String.split("\nStart Call: ", parts: 2) |> hd()
   end
 
   defp first_line(text), do: text |> String.split("\n", parts: 2) |> hd()
+
+  # Exit reasons of `gen_server` and `gen_statem` that hold a returned value,
+  # request or action, which can hold the process state.
+  @bad_term_tags [
+    :bad_return_value,
+    :bad_call,
+    :bad_cast,
+    :bad_return_from_init,
+    :bad_return_from_callback_mode,
+    :bad_return_from_state_function,
+    :bad_state_enter_return_from_state_function,
+    :bad_action_from_state_function,
+    :bad_reply_action_from_state_function,
+    :bad_state_enter_action_from_state_function
+  ]
+
+  # `length/1` fails the guard for an improper list instead of raising.
+  # credo:disable-for-next-line Credo.Check.Warning.ExpensiveEmptyEnumCheck
+  defguardp is_proper_list(list) when is_list(list) and length(list) >= 0
 
   # `Exception.format_exit/1` prints the arguments of a failed call, the arguments
   # in a stack trace and the value of a bad return. Those hold messages and
@@ -298,26 +384,47 @@ defmodule PostHog.Handler do
   defp format_exit({:bad_return_value, _value}, _allowed), do: "bad return value"
   defp format_exit({:bad_call, _request}, _allowed), do: "bad call"
   defp format_exit({:bad_cast, _request}, _allowed), do: "bad cast"
+  defp format_exit({tag, _term}, _allowed) when tag in @bad_term_tags, do: Atom.to_string(tag)
 
-  defp format_exit({reason, [_ | _] = stacktrace}, _allowed),
-    do: Exception.format_exit({reason, Enum.map(stacktrace, &drop_frame_arguments/1)})
+  # Improper lists are left to `Exception.format_exit/1`, since `Enum.map/2` and
+  # `length/1` raise on them.
+  defp format_exit({reason, [_ | _] = stacktrace}, _allowed) when is_proper_list(stacktrace) do
+    Exception.format_exit({drop_bad_term(reason), Enum.map(stacktrace, &drop_frame_arguments/1)})
+  end
 
   defp format_exit({reason, {module, function, args}}, allowed)
-       when is_atom(module) and is_atom(function) and is_list(args) do
+       when is_atom(module) and is_atom(function) and is_proper_list(args) do
     "exited in: " <>
-      Exception.format_mfa(module, function, length(args)) <>
+      format_call(module, function, args) <>
       "\n    ** (EXIT) " <> indent(format_exit(reason, allowed))
   end
 
   defp format_exit(reason, _allowed), do: Exception.format_exit(reason)
+
+  # A module or registered name does not hold data, and tells which server
+  # was called.
+  defp format_call(module, function, [name]) when is_atom(name),
+    do: Exception.format_mfa(module, function, [name])
+
+  defp format_call(module, function, [name | _]) when is_atom(name) do
+    call = Exception.format_mfa(module, function, [name])
+    binary_part(call, 0, byte_size(call) - 1) <> ", ...)"
+  end
+
+  defp format_call(module, function, args),
+    do: Exception.format_mfa(module, function, length(args))
+
+  defp drop_bad_term({tag, _term}) when tag in @bad_term_tags, do: tag
+  defp drop_bad_term(reason), do: reason
 
   defp format_start_child(child, reason, allowed) do
     "shutdown: failed to start child: " <>
       inspect(child) <> "\n    ** (EXIT) " <> indent(format_exit(reason, allowed))
   end
 
-  defp drop_frame_arguments({module, function, args, location}) when is_list(args),
-    do: {module, function, length(args), location}
+  defp drop_frame_arguments({module, function, args, location})
+       when is_proper_list(args),
+       do: {module, function, length(args), location}
 
   defp drop_frame_arguments(frame), do: frame
 

@@ -1514,23 +1514,29 @@ defmodule PostHog.HandlerTest do
       values = for %{properties: %{"$exception_list": [%{value: value}]}} <- events, do: value
       assert Enum.any?(values, &(&1 =~ ~r/\AChild :worker of Supervisor .+ started\nPid: /))
 
-      assert Enum.any?(
-               values,
-               &(&1 =~ ~r/^Child :worker of Supervisor .+ terminated\n\*\* \(exit\) killed/)
-             )
+      # Older Elixir versions hand the report over as text, which is cut
+      # before the exit reason.
+      terminated =
+        if pre_19?(),
+          do: ~r/^Child :worker of Supervisor .+ terminated$/,
+          else: ~r/^Child :worker of Supervisor .+ terminated\n\*\* \(exit\) killed/
+
+      assert Enum.any?(values, &(&1 =~ terminated))
     end
 
     @tag handle_sasl_reports: true
-    test "child start arguments are not sent when the supervisor report arrives as text", %{
-      handler_ref: ref,
-      config: %{supervisor_name: supervisor_name}
-    } do
+    test "exit reason and start arguments are not sent when the supervisor report arrives as text",
+         %{
+           handler_ref: ref,
+           config: %{supervisor_name: supervisor_name}
+         } do
       # On Elixir < 1.19 the Logger translator hands the report over as text.
       # Uses :logger.log/3 because the Elixir Logger API always prepends
       # :elixir to the domain.
       text =
         "Child :worker of Supervisor #PID<0.123.0> (Supervisor.Default) terminated\n" <>
-          "** (exit) killed\nPid: #PID<0.124.0>\n" <>
+          "** (exit) bad return value: {:oops, %{api_key: #{inspect(@secret)}}}\n" <>
+          "Pid: #PID<0.124.0>\n" <>
           "Start Call: Worker.start_link(%{api_key: #{inspect(@secret)}})\nRestart: :temporary"
 
       :logger.log(:error, text, %{mfa: {:supervisor, :do_restart, 3}, domain: [:otp, :sasl]})
@@ -1540,7 +1546,7 @@ defmodule PostHog.HandlerTest do
                all_captured(supervisor_name)
 
       refute dump(properties) =~ @secret
-      assert String.ends_with?(value, "** (exit) killed\nPid: #PID<0.124.0>")
+      assert value == "Child :worker of Supervisor #PID<0.123.0> (Supervisor.Default) terminated"
     end
 
     @tag handle_sasl_reports: true
@@ -1589,6 +1595,141 @@ defmodule PostHog.HandlerTest do
                  ]
                } = properties
       end
+    end
+
+    for {name, reason} <- [
+          {"stack trace", {:bad_data, ["a" | "b"]}},
+          {"call arguments", {:timeout, {GenServer, :call, [:a | :b]}}},
+          {"frame arguments", {:bad_data, [{Mod, :fun, [:a | :b], []}]}}
+        ] do
+      @reason reason
+      test "an exit reason with an improper list in its #{name} is captured", %{
+        handler_id: handler_id,
+        handler_ref: ref,
+        config: %{supervisor_name: supervisor_name}
+      } do
+        {:ok, supervisor} = Task.Supervisor.start_link()
+
+        supervisor
+        |> Task.Supervisor.async_nolink(fn -> exit(@reason) end)
+        |> Task.yield()
+
+        LoggerHandlerKit.Assert.assert_logged(ref)
+
+        assert {:ok, _} = :logger.get_handler_config(handler_id)
+
+        assert [%{properties: %{"$exception_list": [%{type: "** (exit) " <> _} | _]}}] =
+                 all_captured(supervisor_name)
+      end
+    end
+
+    test "the name of a called server is sent when it is an atom", %{
+      handler_ref: ref,
+      config: %{supervisor_name: supervisor_name}
+    } do
+      {:ok, supervisor} = Task.Supervisor.start_link()
+
+      supervisor
+      |> Task.Supervisor.async_nolink(fn -> GenServer.call(MyApp.Missing, {:token, @secret}) end)
+      |> Task.yield()
+
+      LoggerHandlerKit.Assert.assert_logged(ref)
+
+      events = all_captured(supervisor_name)
+      refute dump(events) =~ @secret
+
+      assert [%{properties: %{"$exception_list": [first | _]}}] = events
+      assert first.type == "** (exit) exited in: GenServer.call(MyApp.Missing, ...)"
+
+      assert first.value ==
+               "exited in: GenServer.call(MyApp.Missing, ...)\n    ** (EXIT) no process: " <>
+                 "the process is not alive or there's no process currently associated " <>
+                 "with the given name, possibly because its application isn't started"
+    end
+
+    test "gen_statem bad return data is not sent by default", %{
+      handler_ref: ref,
+      config: %{supervisor_name: supervisor_name}
+    } do
+      {:ok, pid} = LoggerHandlerKit.GenStatem.start(nil)
+      {:ok, supervisor} = Task.Supervisor.start_link()
+      secret = @secret
+
+      supervisor
+      |> Task.Supervisor.async_nolink(fn ->
+        :gen_statem.call(pid, {:run, fn -> {:oops, %{api_key: secret}} end})
+      end)
+      |> Task.yield()
+
+      LoggerHandlerKit.Assert.assert_logged(ref)
+      LoggerHandlerKit.Assert.assert_logged(ref)
+
+      events = all_captured(supervisor_name)
+      assert length(events) == 2
+      refute dump(events) =~ @secret
+
+      types = for %{properties: %{"$exception_list": [first | _]}} <- events, do: first.type
+      assert "** (exit) bad_return_from_state_function" in types
+    end
+
+    @tag handle_sasl_reports: true
+    test "the exit reason in a supervisor report does not send the state", %{
+      handler_ref: ref,
+      config: %{supervisor_name: supervisor_name}
+    } do
+      all_captured(supervisor_name)
+      worker = start_supervised_worker()
+      LoggerHandlerKit.Assert.assert_logged(ref)
+
+      try do
+        GenServer.call(worker, {:run, fn state -> {:oops, state} end})
+      catch
+        :exit, _ -> :ok
+      end
+
+      # The server's crash report, its process crash report and the
+      # supervisor's report.
+      LoggerHandlerKit.Assert.assert_logged(ref)
+      LoggerHandlerKit.Assert.assert_logged(ref)
+      LoggerHandlerKit.Assert.assert_logged(ref)
+
+      events = all_captured(supervisor_name)
+      assert length(events) == 4
+      refute dump(events) =~ @secret
+
+      values = for %{properties: %{"$exception_list": [%{value: value}]}} <- events, do: value
+
+      unless pre_19?() do
+        assert Enum.any?(
+                 values,
+                 &(&1 =~
+                     ~r/^Child :worker of Supervisor .+ terminated\n\*\* \(exit\) bad return value\nPid: /)
+               )
+      end
+    end
+
+    @tag handle_sasl_reports: true
+    test "the stack trace in a supervisor report does not send the state", %{
+      handler_ref: ref,
+      config: %{supervisor_name: supervisor_name}
+    } do
+      all_captured(supervisor_name)
+      worker = start_supervised_worker()
+      LoggerHandlerKit.Assert.assert_logged(ref)
+
+      try do
+        GenServer.call(worker, {:token, :no_clause})
+      catch
+        :exit, _ -> :ok
+      end
+
+      LoggerHandlerKit.Assert.assert_logged(ref)
+      LoggerHandlerKit.Assert.assert_logged(ref)
+      LoggerHandlerKit.Assert.assert_logged(ref)
+
+      events = all_captured(supervisor_name)
+      assert length(events) == 4
+      refute dump(events) =~ @secret
     end
   end
 
