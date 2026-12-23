@@ -653,7 +653,22 @@ defmodule PostHog.FeatureFlags.EvaluationsTest do
       refute Map.has_key?(properties, :"$active_feature_flags")
     end
 
-    test "captures keep a caller-supplied $active_feature_flags unchanged" do
+    test "set_in_context keeps a caller-supplied $active_feature_flags already in context" do
+      expect(API.Mock, :request, fn _client, _method, _url, _opts ->
+        {:ok, stub_flags_response()}
+      end)
+
+      :ok = PostHog.set_context(%{"$active_feature_flags": ["custom"]})
+      {:ok, snapshot} = FeatureFlags.evaluate_flags("foo")
+      :ok = FeatureFlags.set_in_context(snapshot)
+      :ok = PostHog.capture("page_viewed", %{distinct_id: "foo"})
+
+      assert [%{event: "page_viewed", properties: properties}] = all_captured()
+      assert properties[:"$active_feature_flags"] == ["custom"]
+      assert properties["$feature/variant-flag"] == "control"
+    end
+
+    test "captures with a string-key $active_feature_flags do not also carry an atom key" do
       expect(API.Mock, :request, fn _client, _method, _url, _opts ->
         {:ok, stub_flags_response()}
       end)
@@ -663,12 +678,13 @@ defmodule PostHog.FeatureFlags.EvaluationsTest do
 
       :ok =
         PostHog.capture("page_viewed", %{
-          distinct_id: "foo",
-          "$active_feature_flags": ["custom"]
+          "$active_feature_flags" => ["custom"],
+          distinct_id: "foo"
         })
 
       assert [%{event: "page_viewed", properties: properties}] = all_captured()
-      assert properties[:"$active_feature_flags"] == ["custom"]
+      assert properties["$active_feature_flags"] == ["custom"]
+      refute Map.has_key?(properties, :"$active_feature_flags")
       assert properties["$feature/variant-flag"] == "control"
     end
 
