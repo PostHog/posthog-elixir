@@ -872,6 +872,32 @@ defmodule PostHog.FeatureFlagsTest do
               }} = FeatureFlags.get_feature_flag_result("myflag", "foo")
     end
 
+    test "keeps the payload on the result but off the $feature_flag_called event" do
+      expect(API.Mock, :request, fn _client, _method, _url, _opts ->
+        {:ok,
+         %{
+           status: 200,
+           body: %{
+             "flags" => %{
+               "myflag" => %{
+                 "enabled" => true,
+                 "variant" => "variant1",
+                 "metadata" => %{"payload" => %{"key" => "value"}}
+               }
+             }
+           }
+         }}
+      end)
+
+      assert {:ok, %Result{payload: %{"key" => "value"}}} =
+               FeatureFlags.get_feature_flag_result("myflag", "foo")
+
+      assert [%{event: "$feature_flag_called", properties: properties}] = all_captured()
+      assert properties[:"$feature_flag_response"] == "variant1"
+      assert properties["$feature/myflag"] == "variant1"
+      refute Map.has_key?(properties, :"$feature_flag_payload")
+    end
+
     test "non-map flags envelopes preserve no-result outcomes without tracking" do
       for flags <- ["bad", nil, false, 7, [], ["bad"]] do
         body = %{"flags" => flags}

@@ -833,8 +833,8 @@ defmodule PostHog.FeatureFlags do
   end
 
   @doc """
-  Copies a snapshot's `$feature/<key>` and `$active_feature_flags` properties
-  into the default per-process PostHog context.
+  Copies a snapshot's `$feature/<key>` properties into the default per-process
+  PostHog context.
 
   ## Parameters
 
@@ -860,7 +860,7 @@ defmodule PostHog.FeatureFlags do
       {:ok, snapshot} = PostHog.FeatureFlags.evaluate_flags("user123")
       PostHog.FeatureFlags.set_in_context(snapshot)
 
-      # All subsequent captures pick up $feature/* and $active_feature_flags
+      # All subsequent captures pick up $feature/*
       PostHog.capture("page_viewed", %{distinct_id: "user123"})
   """
   @spec set_in_context(__MODULE__.Evaluations.t()) :: :ok
@@ -868,8 +868,8 @@ defmodule PostHog.FeatureFlags do
     do: set_in_context(PostHog, snapshot)
 
   @doc """
-  Copies a snapshot's `$feature/<key>` and `$active_feature_flags` properties
-  into a named PostHog instance's per-process context.
+  Copies a snapshot's `$feature/<key>` properties into a named PostHog
+  instance's per-process context.
 
   ## Parameters
 
@@ -1542,7 +1542,6 @@ defmodule PostHog.FeatureFlags do
       |> maybe_put(:"$feature_flag_reason", result.reason)
       |> maybe_put(:"$feature_flag_request_id", result.request_id)
       |> maybe_put(:"$feature_flag_evaluated_at", result.evaluated_at)
-      |> maybe_put(:"$feature_flag_payload", result.payload)
       |> maybe_put(:"$feature_flag_has_experiment", result.has_experiment)
       |> maybe_put(:"$feature_flag_error", errors)
       |> maybe_put(:"$groups", if(map_size(groups) == 0, do: nil, else: groups))

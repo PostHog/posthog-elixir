@@ -36,9 +36,9 @@ defmodule PostHog.FeatureFlags.Evaluations do
   ## Enriching captures
 
   Call `PostHog.FeatureFlags.set_in_context/2` to copy the snapshot's
-  `$feature/<key>` and `$active_feature_flags` properties into the per-process
-  context. Any subsequent `PostHog.capture/3` automatically picks them up — no
-  additional `/flags` request, and the values match what you branched on.
+  `$feature/<key>` properties into the per-process context. Any subsequent
+  `PostHog.capture/3` automatically picks them up — no additional `/flags`
+  request, and the values match what you branched on.
 
       PostHog.FeatureFlags.set_in_context(snapshot)
       PostHog.capture("page_viewed", %{distinct_id: "user-123"})
@@ -313,12 +313,11 @@ defmodule PostHog.FeatureFlags.Evaluations do
   end
 
   @doc """
-  Returns the `$feature/<key>` and `$active_feature_flags` properties for this
-  snapshot, suitable for merging into a captured event's properties.
+  Returns the `$feature/<key>` properties for this snapshot, suitable for
+  merging into a captured event's properties.
 
-  - `$feature/<key>` is set to the variant string when present, or to the
-    enabled boolean otherwise. Disabled flags are included with `false`.
-  - `$active_feature_flags` is the sorted list of keys whose flag is enabled.
+  `$feature/<key>` is set to the variant string when present, or to the
+  enabled boolean otherwise. Disabled flags are included with `false`.
 
   ## Examples
 
@@ -327,18 +326,7 @@ defmodule PostHog.FeatureFlags.Evaluations do
   """
   @spec event_properties(t()) :: PostHog.properties()
   def event_properties(%__MODULE__{flags: flags}) do
-    {properties, active} =
-      Enum.reduce(flags, {%{}, []}, fn {key, %Result{} = result}, {props, active} ->
-        value = Result.value(result)
-        props = Map.put(props, "$feature/#{key}", value)
-        active = if result.enabled, do: [key | active], else: active
-        {props, active}
-      end)
-
-    case active do
-      [] -> properties
-      keys -> Map.put(properties, :"$active_feature_flags", Enum.sort(keys))
-    end
+    Map.new(flags, fn {key, %Result{} = result} -> {"$feature/#{key}", Result.value(result)} end)
   end
 
   # :atomics are garbage-collected with the snapshot, unlike a process-based
