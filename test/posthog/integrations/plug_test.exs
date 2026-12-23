@@ -44,7 +44,7 @@ defmodule PostHog.Integrations.PlugTest do
 
     forward("/", to: LoggerHandlerKit.Plug)
 
-    defp no_clause(:ok, :ok), do: :ok
+    defp no_clause(conn, "other"), do: conn
   end
 
   test "sets relevant context" do

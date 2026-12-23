@@ -1766,7 +1766,7 @@ defmodule PostHog.HandlerTest do
         fail(kind, secret)
       end
 
-      defp fail(:raise, secret), do: String.to_existing_atom({:token, secret})
+      defp fail(:raise, secret), do: String.to_existing_atom(secret)
       defp fail(:exit, secret), do: exit({:bad_return_value, secret})
     end
 
