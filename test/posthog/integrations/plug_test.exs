@@ -34,7 +34,17 @@ defmodule PostHog.Integrations.PlugTest do
       conn
     end
 
+    get "/no_clause" do
+      no_clause(conn, "sk_live_plug_secret")
+    end
+
+    get "/undefined" do
+      Module.concat(MyApp, Missing).run(conn, "sk_live_plug_secret")
+    end
+
     forward("/", to: LoggerHandlerKit.Plug)
+
+    defp no_clause(:ok, :ok), do: :ok
   end
 
   test "sets relevant context" do
@@ -556,6 +566,37 @@ defmodule PostHog.Integrations.PlugTest do
       assert [%{properties: %{"$exception_list": exceptions}}] = all_captured(@supervisor_name)
       refute inspect(exceptions, limit: :infinity) =~ "sk_live_plug_secret"
       assert inspect(exceptions) =~ "GenServer.call(MyApp.Missing, ...)"
+    end
+  end
+
+  for web_server <- [Bandit, Plug.Cowboy],
+      {path, type, frame} <- [
+        {:no_clause, "FunctionClauseError", "MyRouter.no_clause/2"},
+        {:undefined, "UndefinedFunctionError", "MyApp.Missing.run/2"}
+      ] do
+    @web_server web_server
+    @path path
+    @type_name type
+    @frame frame
+    test "#{inspect(web_server)}: #{type} does not send the conn in the request log", %{
+      handler_ref: ref
+    } do
+      LoggerHandlerKit.Act.plug_error(@path, @web_server, MyRouter)
+      LoggerHandlerKit.Assert.assert_logged(ref)
+
+      # Bandit logs that it started first.
+      if @web_server == Bandit, do: LoggerHandlerKit.Assert.assert_logged(ref)
+
+      assert [%{properties: %{"$exception_list": exceptions}}] = all_captured(@supervisor_name)
+      dump = inspect(exceptions, limit: :infinity, printable_limit: :infinity)
+      refute dump =~ "sk_live_plug_secret"
+      refute dump =~ "%Plug.Conn{"
+      assert Enum.any?(exceptions, &(&1.type == @type_name))
+
+      unless pre_19?() do
+        reporter = Enum.find(exceptions, &(&1.type != @type_name))
+        assert reporter.value =~ ~r/\n +(\S+: |\(.+\) .+: )?\S*#{Regex.escape(@frame)}\n/
+      end
     end
   end
 

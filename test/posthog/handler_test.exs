@@ -1731,6 +1731,135 @@ defmodule PostHog.HandlerTest do
       assert length(events) == 4
       refute dump(events) =~ @secret
     end
+
+    @tag handle_sasl_reports: true
+    test "gen_statem bad return data is not sent in the process crash report", %{
+      handler_ref: ref,
+      config: %{supervisor_name: supervisor_name}
+    } do
+      all_captured(supervisor_name)
+      {:ok, pid} = LoggerHandlerKit.GenStatem.start(nil)
+
+      try do
+        :gen_statem.call(pid, {:run, fn -> {:oops, %{api_key: @secret}} end})
+      catch
+        :exit, _ -> :ok
+      end
+
+      LoggerHandlerKit.Assert.assert_logged(ref)
+      LoggerHandlerKit.Assert.assert_logged(ref)
+
+      events = all_captured(supervisor_name)
+      assert length(events) == 2
+      refute dump(events) =~ @secret
+
+      assert Enum.any?(events, fn %{properties: %{"$exception_list": [first | _]}} ->
+               first.type == "ErlangError" and
+                 first.value == "Erlang error: :bad_return_from_state_function"
+             end)
+    end
+
+    defmodule FailingStart do
+      def start_link(callers, kind, secret) do
+        # The supervisor logs from the process that calls this function.
+        Process.put(:"$callers", callers)
+        fail(kind, secret)
+      end
+
+      defp fail(:raise, secret), do: String.to_existing_atom({:token, secret})
+      defp fail(:exit, secret), do: exit({:bad_return_value, secret})
+    end
+
+    for {kind, expected} <- [
+          {:raise, "an exception was raised:"},
+          {:exit, "bad return value"}
+        ] do
+      @kind kind
+      @expected expected
+      @tag handle_sasl_reports: true
+      test "a start function that fails with #{kind} does not send its arguments", %{
+        handler_ref: ref,
+        config: %{supervisor_name: supervisor_name}
+      } do
+        all_captured(supervisor_name)
+        Process.flag(:trap_exit, true)
+        callers = [self() | Process.get(:"$callers") || []]
+        child = %{id: :worker, start: {FailingStart, :start_link, [callers, @kind, @secret]}}
+
+        assert {:error, _} = Supervisor.start_link([child], strategy: :one_for_one)
+        LoggerHandlerKit.Assert.assert_logged(ref)
+
+        assert [%{properties: %{"$exception_list": [%{value: value}]}} = event] =
+                 all_captured(supervisor_name)
+
+        refute dump(event) =~ @secret
+        assert value =~ "failed to start"
+
+        unless pre_19?() do
+          assert value =~ "\n** (exit) " <> @expected
+        end
+      end
+    end
+
+    for {reason, expected} <- [
+          {{:bad_return, {MyApp.Sup, :init, {:error, @secret}}},
+           "MyApp.Sup.init/1 returned a bad value"},
+          {{:bad_start_spec, [@secret]}, "bad child specification, invalid children"},
+          {{:start_spec, {:invalid_mfa, {MyApp.Worker, :start_link, {:key, @secret}}}},
+           "bad child specification, invalid mfa"},
+          {{:start_spec, @secret}, "bad child specification"}
+        ] do
+      @reason reason
+      @expected expected
+      test "supervisor exit reason #{inspect(elem(reason, 0))} is sent as #{inspect(expected)}",
+           %{handler_ref: ref, config: %{supervisor_name: supervisor_name}} do
+        {:ok, supervisor} = Task.Supervisor.start_link()
+
+        supervisor
+        |> Task.Supervisor.async_nolink(fn -> exit(@reason) end)
+        |> Task.yield()
+
+        LoggerHandlerKit.Assert.assert_logged(ref)
+
+        assert [%{properties: %{"$exception_list": [first | _]}}] =
+                 events = all_captured(supervisor_name)
+
+        refute dump(events) =~ @secret
+        assert first.type == "** (exit) " <> @expected
+        assert first.value == @expected
+      end
+    end
+
+    test "crash and supervisor reports are not sent in full without a translator", %{
+      handler_id: handler_id,
+      handler_ref: ref,
+      config: %{supervisor_name: supervisor_name}
+    } do
+      :ok = :logger.remove_handler_filter(handler_id, :logger_translator)
+
+      for label <- [
+            {:gen_server, :terminate},
+            {:gen_event, :terminate},
+            {:supervisor, :child_terminated}
+          ] do
+        :logger.log(:error, %{label: label, state: @secret}, %{
+          report_cb: fn _report, _config -> "" end
+        })
+
+        LoggerHandlerKit.Assert.assert_logged(ref)
+      end
+
+      events = all_captured(supervisor_name)
+      refute dump(events) =~ @secret
+
+      entries = for %{properties: %{"$exception_list": [e]}} <- events, do: {e.type, e.value}
+
+      assert Enum.sort(entries) == [
+               {"GenServer terminating", "GenServer terminating"},
+               {"{:gen_event, :terminate}", "{:gen_event, :terminate}"},
+               {"{:supervisor, :child_terminated}", "{:supervisor, :child_terminated}"}
+             ]
+    end
   end
 
   test "gen_state_m crash exception", %{
