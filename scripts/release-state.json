@@ -1,0 +1,9 @@
+[
+  {
+    "name": "posthog",
+    "versionFile": "mix.exs",
+    "versionPattern": "^  @version \"([^\"]+)\"",
+    "tagPrefix": "",
+    "changelog": "CHANGELOG.md"
+  }
+]

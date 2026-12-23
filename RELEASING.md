@@ -28,12 +28,15 @@ Changesets are stored in `.sampo/changesets/` and will be consumed during the re
 
 Once merged, the release workflow will automatically:
 
+- Check that the version on `main` was released (see [Unfinished releases](#unfinished-releases))
+- Apply the version bump in a separate checkout and build the Hex package and docs, without publishing
+- Wait for [approval](#release-approval)
 - Consume all pending changesets
 - Update the version in `mix.exs`
 - Update `CHANGELOG.md` with the new entries
-- Create a Git tag (e.g., `v2.2.0`)
-- Create a GitHub Release with generated notes
 - Publish the package to [Hex.pm](https://hex.pm/packages/posthog)
+- Create a Git tag (e.g., `v2.2.0`)
+- Create a GitHub Release (e.g., `2.2.0`) with notes from the changelog
 
 Publishing uses a Hex.pm [workload identity](https://hex.pm/docs/workload-identity) configured for `release.yml` in the `Release` environment, so no `HEX_API_KEY` secret is needed. The job needs the `id-token: write` permission and OTP 27 or later. Do not set `HEX_API_KEY` in the job, because a configured key takes precedence over the workload identity.
 
@@ -42,6 +45,20 @@ Publishing uses a Hex.pm [workload identity](https://hex.pm/docs/workload-identi
 All releases require approval from the Client Libraries team via the `Release` GitHub environment. Release requests are posted to `#approvals-client-libraries` on Slack.
 
 ## Troubleshooting
+
+### Unfinished releases
+
+The version bump is committed to `main` before publishing. If a later step fails, `main` holds a version that was never fully released, and every new release run stops at "Check for an unfinished release". A release is finished when its GitHub Release exists, because that step comes last and creates the `X.Y.Z` tag.
+
+1. Open the Release run that failed and use **Re-run failed jobs**, not **Re-run all jobs**. After approval, it publishes the commit that is already on `main` and skips what was already done. If the package is on Hex.pm but its docs are not, the re-run doesn't publish them, so run `mix hex.publish docs` from that commit. **Re-run all jobs** starts with the check, so it fails.
+2. When that release is finished, re-run the blocked run.
+
+If the run can't be re-run, for example because it is too old or the fix needs a code change, check [Hex.pm](https://hex.pm/packages/posthog) for the version:
+
+- **On Hex.pm:** push a `vX.Y.Z` tag for the release commit if it is missing, then create a GitHub Release named `X.Y.Z` on that commit. `node scripts/release-state.cjs notes --package posthog --version X.Y.Z` prints the notes. If the docs are missing, run `mix hex.publish docs` from that commit.
+- **Not on Hex.pm:** merge a PR that fixes the cause and reverts the release commit. The revert restores the changesets, so the merge starts a new release of the same version.
+
+As a last resort, abandon the version. Merge a PR with a new changeset, then run the Release workflow manually on `main` with `allow_untagged` enabled. The abandoned version stays in `CHANGELOG.md`, and its notes are included in the next GitHub Release.
 
 ### Failed or cancelled release
 

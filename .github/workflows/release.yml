@@ -6,6 +6,11 @@ on:
     paths:
       - '.sampo/changesets/*.md'
   workflow_dispatch:
+    inputs:
+      allow_untagged:
+        description: 'Abandon the unfinished release on main and release the pending changesets as a new version'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -22,6 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       has-changesets: ${{ steps.check.outputs.has-changesets }}
+      base-version: ${{ steps.base-version.outputs.version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,9 +47,75 @@ jobs:
             echo "No changesets to release"
           fi
 
+      # The release job compares this with main to tell whether an earlier attempt already committed the release.
+      - name: Read current version
+        id: base-version
+        run: |
+          version=$(node -p "require('./scripts/release-state.cjs').readVersion('.', require('./scripts/release-state.json')[0])")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Check for an unfinished release
+        env:
+          ALLOW_UNTAGGED: ${{ inputs.allow_untagged && steps.check.outputs.has-changesets == 'true' && 'true' || '' }}
+        run: node scripts/release-state.cjs check-previous ${ALLOW_UNTAGGED:+--allow-untagged}
+
+  verify-release:
+    name: Verify release build
+    needs: check-changesets
+    if: needs.check-changesets.outputs.has-changesets == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Elixir
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          elixir-version: 1.19.7
+          otp-version: 28.5.0.10
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.91.1
+          components: cargo
+
+      - name: Cache Sampo CLI
+        id: cache-sampo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/sampo
+          key: sampo-0.22.0-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install Sampo CLI
+        if: steps.cache-sampo.outputs.cache-hit != 'true'
+        run: cargo install sampo --version 0.22.0 --locked
+
+      - name: Install Hex dependencies
+        run: |
+          mix local.hex 2.8.0 --force
+          mix local.rebar --force
+          mix deps.get --check-locked
+
+      - name: Bump version
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/release-state.cjs check-previous --allow-untagged --state "$RUNNER_TEMP/unfinished.json"
+          sampo release
+          node scripts/release-state.cjs check-abandoned --state "$RUNNER_TEMP/unfinished.json"
+
+      - name: Build Hex package and docs
+        run: sampo publish --dry-run -- --yes
+
   notify-approval-needed:
     name: Notify Slack - Approval Needed
-    needs: check-changesets
+    needs: [check-changesets, verify-release]
     if: needs.check-changesets.outputs.has-changesets == 'true'
     uses: posthog/.github/.github/workflows/notify-approval-needed.yml@5fc4680761e8ac29a61b212756230eba0e276d8c
     with:
@@ -75,11 +147,11 @@ jobs:
 
   release:
     name: Release and publish
-    needs: [check-changesets, notify-approval-needed]
+    needs: [check-changesets, verify-release, notify-approval-needed]
     runs-on: ubuntu-latest
     # Use `always()` to ensure the job runs even if the Slack notification fails
     # but still depend on it to be able to use `needs.notify-approval-needed.outputs.slack_ts`
-    if: always() && needs.check-changesets.outputs.has-changesets == 'true'
+    if: always() && needs.verify-release.result == 'success' && needs.check-changesets.outputs.has-changesets == 'true'
     environment: "Release" # This will require an approval from a maintainer, they are notified in Slack above
     permissions:
       contents: write
@@ -101,6 +173,20 @@ jobs:
           ref: main
           fetch-depth: 0
           persist-credentials: false
+
+      # On a rerun, main may already hold this run's release commit. Publish that commit instead of bumping again.
+      - name: Find release commit from an earlier attempt
+        id: earlier-attempt
+        env:
+          BASE_VERSION: ${{ needs.check-changesets.outputs.base-version }}
+        run: |
+          version=$(node -p "require('./scripts/release-state.cjs').readVersion('.', require('./scripts/release-state.json')[0])")
+          if [ "$version" != "$BASE_VERSION" ]; then
+            commit=$(git log -1 --format=%H -S"@version \"$version\"" -- mix.exs)
+            echo "Version $version was already committed in $commit"
+            git reset --hard "$commit"
+            echo "release-commit=$commit" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up Elixir
         uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
@@ -140,8 +226,11 @@ jobs:
         id: sampo-release
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          EARLIER_COMMIT: ${{ steps.earlier-attempt.outputs.release-commit }}
         run: |
-          sampo release
+          if [ -z "$EARLIER_COMMIT" ]; then
+            sampo release
+          fi
           new_version=$(grep '@version "' mix.exs | grep -o '"[0-9]\+\.[0-9]\+\.[0-9]\+"' | tr -d '"')
           echo "new_version=$new_version" >> "$GITHUB_OUTPUT"
 
@@ -175,30 +264,46 @@ jobs:
           GITHUB_TOKEN: ${{ steps.releaser.outputs.token }}
 
       - name: Sync checkout to release commit
-        if: steps.commit-release.outputs.commit-hash != ''
+        id: release-commit
+        if: steps.commit-release.outputs.commit-hash != '' || steps.earlier-attempt.outputs.release-commit != ''
         env:
-          COMMIT_HASH: ${{ steps.commit-release.outputs.commit-hash }}
+          COMMIT_HASH: ${{ steps.commit-release.outputs.commit-hash || steps.earlier-attempt.outputs.release-commit }}
         run: |
           git fetch origin main
           git reset --hard "$COMMIT_HASH"
+          echo "sha=$COMMIT_HASH" >> "$GITHUB_OUTPUT"
+
       - name: Publish with Sampo
-        if: steps.commit-release.outputs.commit-hash != ''
-        run: sampo publish -- --yes
+        if: steps.release-commit.outputs.sha != ''
+        run: |
+          # Sampo exits with 2 when the version is already on Hex.
+          sampo publish -- --yes || [ $? -eq 2 ]
 
       - name: Push tags
-        if: steps.commit-release.outputs.commit-hash != ''
+        if: steps.release-commit.outputs.sha != ''
         env:
           GH_APP_TOKEN: ${{ steps.releaser.outputs.token }}
-        run: git push "https://x-access-token:${GH_APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" --tags
+          NEW_VERSION: ${{ steps.sampo-release.outputs.new_version }}
+        run: |
+          # Sampo only tags versions that it publishes itself.
+          if [ "$(git rev-parse --verify --quiet "refs/tags/v${NEW_VERSION}^{commit}")" != "$(git rev-parse HEAD)" ]; then
+            git tag -a "v${NEW_VERSION}" -m "Release posthog ${NEW_VERSION}"
+          fi
+          git push "https://x-access-token:${GH_APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" --tags
 
       - name: Create GitHub Release
-        if: steps.commit-release.outputs.commit-hash != ''
+        if: steps.release-commit.outputs.sha != ''
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NEW_VERSION: ${{ steps.sampo-release.outputs.new_version }}
+          COMMIT_HASH: ${{ steps.release-commit.outputs.sha }}
         run: |
-          CHANGELOG_ENTRY=$(awk -v defText="see CHANGELOG.md" '/^## /{if (flag) exit; flag=1; next} flag; END{if (!flag) print defText}' CHANGELOG.md | sed '/[^[:space:]]/,$!d' | tac | sed '/[^[:space:]]/,$!d' | tac)
-          gh release create "${NEW_VERSION}" --notes "$CHANGELOG_ENTRY"
+          if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${NEW_VERSION}" --silent; then
+            echo "GitHub Release ${NEW_VERSION} already exists"
+            exit 0
+          fi
+          node scripts/release-state.cjs notes --package posthog --version "$NEW_VERSION" > "$RUNNER_TEMP/release-notes.md"
+          gh release create "$NEW_VERSION" --target "$COMMIT_HASH" --notes-file "$RUNNER_TEMP/release-notes.md"
 
       # Notify in case of a failure
       - name: Send failure event to PostHog
