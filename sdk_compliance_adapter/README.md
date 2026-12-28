@@ -66,8 +66,8 @@ State counters are approximate: retry attempts, dropped events, and SDK-generate
 flag events are not fully accounted for. Capture does not return an event UUID;
 wire UUID generation remains SDK-owned. Init does not map `max_retries` or
 `enable_compression`; this profile uses SDK transport defaults. V1 capture,
-dedicated AI capture, and non-gzip codecs are not advertised. Compliance remains
-advisory; a green workflow is not proof that every selected assertion passed.
+dedicated AI capture, and non-gzip codecs are not advertised. A failed
+harness test fails the compliance job in CI.
 
 ## Documentation
 
