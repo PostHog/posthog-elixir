@@ -251,7 +251,7 @@ defmodule PostHog.FeatureFlags.Evaluations do
 
       # The flag exists, but its record could not be read, so it reads as disabled.
       :error ->
-        if FlagRecord.unreadable?(Map.get(snapshot.records, key)), do: false, else: nil
+        if unreadable?(snapshot, key), do: false, else: nil
     end
   end
 
@@ -308,7 +308,8 @@ defmodule PostHog.FeatureFlags.Evaluations do
   """
   @spec only_accessed(t()) :: t()
   def only_accessed(%__MODULE__{flags: flags} = snapshot) do
-    clone_with(snapshot, Map.take(flags, accessed(snapshot)))
+    keys = accessed(snapshot)
+    clone_with(snapshot, Map.take(flags, keys), keys)
   end
 
   @doc """
@@ -320,7 +321,7 @@ defmodule PostHog.FeatureFlags.Evaluations do
   """
   @spec only(t(), [String.t()]) :: t()
   def only(%__MODULE__{flags: flags} = snapshot, keys) when is_list(keys) do
-    clone_with(snapshot, Map.take(flags, keys))
+    clone_with(snapshot, Map.take(flags, keys), keys)
   end
 
   @doc """
@@ -370,11 +371,12 @@ defmodule PostHog.FeatureFlags.Evaluations do
 
   # Filtered snapshots scope capture enrichment; the original snapshot is the place to
   # inspect unresolved flags.
-  defp clone_with(%__MODULE__{} = snapshot, flags) do
+  # Records are taken by key because an unreadable flag has a record but no entry in `flags`.
+  defp clone_with(%__MODULE__{} = snapshot, flags, keys) do
     %{
       snapshot
       | flags: flags,
-        records: Map.take(snapshot.records, Map.keys(flags)),
+        records: Map.take(snapshot.records, keys),
         unresolved_flags: %{},
         accessed: new_accessed(flags)
     }
@@ -388,14 +390,19 @@ defmodule PostHog.FeatureFlags.Evaluations do
 
       :error ->
         error =
-          if Map.has_key?(snapshot.unresolved_flags, key),
-            do: "local_evaluation_inconclusive",
-            else: "flag_missing"
+          cond do
+            unreadable?(snapshot, key) -> "evaluation_failed"
+            Map.has_key?(snapshot.unresolved_flags, key) -> "local_evaluation_inconclusive"
+            true -> "flag_missing"
+          end
 
         log(snapshot, missing_result(snapshot, key), [error])
         :error
     end
   end
+
+  defp unreadable?(%__MODULE__{records: records}, key),
+    do: FlagRecord.unreadable?(Map.get(records, key))
 
   defp missing_result(%__MODULE__{errors_while_computing: ewc}, key) do
     %Result{key: key, enabled: false, errors_while_computing: ewc}

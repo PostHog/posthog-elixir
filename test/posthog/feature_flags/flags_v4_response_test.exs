@@ -218,7 +218,25 @@ defmodule PostHog.FeatureFlags.FlagsV4ResponseTest do
 
       assert {:ok, snapshot} = FeatureFlags.evaluate_flags(@name, "user")
       assert Evaluations.get_flag(snapshot, "flag") === false
+      assert snapshot |> Evaluations.only(["flag"]) |> Evaluations.get_flag("flag") === false
+      assert {:ok, nil} = FeatureFlags.get_feature_flag_result(@name, "flag", "other-user")
+
+      # The snapshot read and the single read each report the failure.
+      assert [_, _] = events = all_captured(@name)
+
+      for %{properties: properties} <- events do
+        assert properties[:"$feature_flag_error"] == "evaluation_failed"
+        assert properties[:"$feature_flag_response"] == nil
+      end
+    end
+
+    test "a failed flag with a wrong field still reports its failure" do
+      record = typed(nil, %{"failed" => true, "metadata" => "bad"})
+      expect_flags(%{"flags" => %{"flag" => record}})
+
       assert {:ok, nil} = FeatureFlags.get_feature_flag_result(@name, "flag", "user")
+      assert [%{properties: properties}] = all_captured(@name)
+      assert properties[:"$feature_flag_error"] == "evaluation_failed"
     end
 
     test "a different key member is ignored" do

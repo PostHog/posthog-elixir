@@ -757,10 +757,7 @@ defmodule PostHog.FeatureFlags do
         records =
           records |> Map.take(Map.keys(scoped_remote_flags)) |> Map.drop(Map.keys(local.results))
 
-        # An unreadable typed record fails only its own flag, not the evaluation.
-        unreadable? = Enum.any?(records, fn {_key, record} -> FlagRecord.unreadable?(record) end)
-
-        if malformed? and not unreadable? and map_size(merged) == 0 do
+        if malformed? and map_size(merged) == 0 do
           remote_failure_result(name, distinct_id, local, body, invalid_flags_response())
         else
           # Preserve snapshot unresolved classification without serving failed values.

@@ -66,13 +66,13 @@ defmodule PostHog.FeatureFlags.FlagRecord do
 
   @doc """
   Reads one record. Returns `nil` instead of a record when the data is not an object,
-  and `nil` instead of a legacy rendering when a typed record is unreadable.
+  and a failed flag as the legacy rendering of an unreadable typed record.
   """
   @spec read(term()) :: {t() | nil, term()}
   def read(%{"value" => _value} = data) do
     case Enum.find(@known_fields, fn {path, type} -> not valid?(get_in(data, path), type) end) do
       nil -> read_typed(data)
-      {path, _type} -> {%__MODULE__{failed: true, unreadable_field: Enum.join(path, ".")}, nil}
+      {path, _type} -> {unreadable(path), %{"failed" => true}}
     end
   end
 
@@ -85,6 +85,9 @@ defmodule PostHog.FeatureFlags.FlagRecord do
   @spec unreadable?(t() | nil) :: boolean()
   def unreadable?(%__MODULE__{unreadable_field: field}), do: field != nil
   def unreadable?(nil), do: false
+
+  defp unreadable(path),
+    do: %__MODULE__{failed: true, unreadable_field: Enum.join(path, ".")}
 
   defp read_typed(data) do
     failed = data["failed"] == true
