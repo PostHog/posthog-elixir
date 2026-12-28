@@ -48,7 +48,7 @@ defmodule PostHog.FeatureFlags.FlagsV4ResponseTest do
           "PARSE_ERROR" ->
             assert value === false
             assert payload == nil
-            assert FlagRecord.unreadable?(record)
+            assert record.unreadable_field
 
           # The server could not evaluate the flag, so the snapshot does not have it.
           "GENERAL" ->

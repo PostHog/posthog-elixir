@@ -79,12 +79,9 @@ defmodule PostHog.FeatureFlags.FlagRecord do
   def read(data) when is_map(data), do: {read_older(data), data}
   def read(data), do: {nil, data}
 
-  @spec typed?(term()) :: boolean()
-  def typed?(data), do: is_map(data) and Map.has_key?(data, "value")
-
-  @spec unreadable?(t() | nil) :: boolean()
-  def unreadable?(%__MODULE__{unreadable_field: field}), do: field != nil
-  def unreadable?(nil), do: false
+  @doc "Whether the data is a record from a server that does not support `v=4`."
+  @spec older?(term()) :: boolean()
+  def older?(data), do: is_map(data) and not is_map_key(data, "value")
 
   defp unreadable(path),
     do: %__MODULE__{failed: true, unreadable_field: Enum.join(path, ".")}
@@ -129,6 +126,7 @@ defmodule PostHog.FeatureFlags.FlagRecord do
   defp read_older(data) do
     failed = data["failed"] == true
     variant = data["variant"]
+    reason = if is_map(data["reason"]), do: data["reason"], else: %{}
 
     %__MODULE__{
       value:
@@ -138,14 +136,11 @@ defmodule PostHog.FeatureFlags.FlagRecord do
           true -> variant
         end,
       failed: failed,
-      reason_code: older_reason(data["reason"], "code"),
-      condition_index: older_reason(data["reason"], "condition_index"),
+      reason_code: reason["code"],
+      condition_index: reason["condition_index"],
       config_version: 1
     }
   end
-
-  defp older_reason(%{} = reason, field), do: reason[field]
-  defp older_reason(_reason, _field), do: nil
 
   # A number or object value is its own payload, and a payload sent with it is ignored.
   defp legacy_payload(_value, true, _payload), do: nil
