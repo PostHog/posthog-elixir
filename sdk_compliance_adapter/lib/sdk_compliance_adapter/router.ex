@@ -41,7 +41,7 @@ defmodule SdkComplianceAdapter.Router do
       sdk_name: "posthog-elixir",
       sdk_version: @sdk_version,
       adapter_version: @adapter_version,
-      capabilities: ["capture_v0", "encoding_gzip"]
+      capabilities: ["capture_v0", "encoding_gzip", "flags_response_v4", "feature_flag_payloads"]
     }
 
     json_response(conn, 200, response)
@@ -131,6 +131,34 @@ defmodule SdkComplianceAdapter.Router do
 
   # POST /get_feature_flag - Evaluate a feature flag
   post "/get_feature_flag" do
+    read_flag(conn, &PostHog.FeatureFlags.Evaluations.get_flag/2)
+  end
+
+  # POST /get_feature_flag_payload - Read a feature flag's payload
+  post "/get_feature_flag_payload" do
+    read_flag(conn, &PostHog.FeatureFlags.Evaluations.get_flag_payload/2)
+  end
+
+  # POST /reset - Reset SDK state
+  post "/reset" do
+    stop_posthog()
+    SdkComplianceAdapter.State.reset()
+    json_response(conn, 200, %{success: true})
+  end
+
+  match _ do
+    json_response(conn, 404, %{error: "Not found"})
+  end
+
+  # Helper functions
+
+  defp json_response(conn, status, data) do
+    conn
+    |> put_resp_content_type("application/json")
+    |> send_resp(status, JSON.encode!(data))
+  end
+
+  defp read_flag(conn, read) do
     params = conn.body_params
 
     key = params["key"]
@@ -160,7 +188,7 @@ defmodule SdkComplianceAdapter.Router do
         # uses the SDK's remote path, including when force_remote is false.
         case PostHog.FeatureFlags.evaluate_flags(SdkComplianceAdapter.PostHog, options) do
           {:ok, evaluations} ->
-            value = PostHog.FeatureFlags.Evaluations.get_flag(evaluations, key)
+            value = read.(evaluations, key)
 
             config = SdkComplianceAdapter.State.get_config()
             interval_ms = config[:max_batch_time_ms] || 100
@@ -172,25 +200,6 @@ defmodule SdkComplianceAdapter.Router do
             json_response(conn, 200, %{success: false, error: inspect(reason)})
         end
     end
-  end
-
-  # POST /reset - Reset SDK state
-  post "/reset" do
-    stop_posthog()
-    SdkComplianceAdapter.State.reset()
-    json_response(conn, 200, %{success: true})
-  end
-
-  match _ do
-    json_response(conn, 404, %{error: "Not found"})
-  end
-
-  # Helper functions
-
-  defp json_response(conn, status, data) do
-    conn
-    |> put_resp_content_type("application/json")
-    |> send_resp(status, JSON.encode!(data))
   end
 
   # before_send runs synchronously in the capturing process. Pass the raw

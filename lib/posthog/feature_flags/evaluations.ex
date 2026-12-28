@@ -57,6 +57,7 @@ defmodule PostHog.FeatureFlags.Evaluations do
       PostHog.FeatureFlags.set_in_context(narrowed)
   """
 
+  alias PostHog.FeatureFlags.FlagRecord
   alias PostHog.FeatureFlags.Result
 
   @typedoc """
@@ -84,6 +85,8 @@ defmodule PostHog.FeatureFlags.Evaluations do
     `local_evaluation_inconclusive` instead of `flag_missing`. Reading this
     field records no access and sends no event. Always empty on snapshots
     returned by `only/2` and `only_accessed/1`.
+  - `:records` - internal. Its contents may change in any release without
+    notice. Don't read or match on it.
   - `:accessed` - internal. Its contents may change in any release without
     notice. Don't read or match on it; use `accessed/1`.
   - `:accessed_pid` - internal and deprecated. Always `nil`. It held the pid of
@@ -102,6 +105,7 @@ defmodule PostHog.FeatureFlags.Evaluations do
           evaluated_at: integer() | nil,
           errors_while_computing: boolean(),
           unresolved_flags: %{String.t() => unresolved_reason()},
+          records: map(),
           accessed: accessed(),
           accessed_pid: nil
         }
@@ -146,7 +150,9 @@ defmodule PostHog.FeatureFlags.Evaluations do
     :evaluated_at,
     groups: %{},
     errors_while_computing: false,
-    unresolved_flags: %{}
+    unresolved_flags: %{},
+    # The typed records of the flags `/flags` returned, by flag key.
+    records: %{}
   ]
 
   @doc false
@@ -190,6 +196,7 @@ defmodule PostHog.FeatureFlags.Evaluations do
           true,
       groups: normalize_groups(Map.get(metadata, :groups, Map.get(metadata, "groups", %{}))),
       unresolved_flags: Map.get(metadata, :unresolved_flags, %{}),
+      records: Map.get(metadata, :records, %{}),
       accessed: new_accessed(results)
     }
   end
@@ -221,7 +228,7 @@ defmodule PostHog.FeatureFlags.Evaluations do
 
     case fetch_and_log(snapshot, key) do
       {:ok, %Result{enabled: enabled}} -> enabled
-      :error -> false
+      {:error, _error} -> false
     end
   end
 
@@ -233,14 +240,24 @@ defmodule PostHog.FeatureFlags.Evaluations do
   `$feature_flag_response: nil` when it is not. The error is
   `local_evaluation_inconclusive` instead when the flag is in
   `unresolved_flags`.
+
+  A flag that the server returned in a form the SDK could not read returns
+  `false`, with `$feature_flag_error: "evaluation_failed"`.
   """
   @spec get_flag(t(), String.t()) :: String.t() | boolean() | nil
   def get_flag(%__MODULE__{} = snapshot, key) when is_binary(key) do
     record_access(snapshot, key)
 
     case fetch_and_log(snapshot, key) do
-      {:ok, %Result{} = result} -> Result.value(result)
-      :error -> nil
+      {:ok, %Result{} = result} ->
+        Result.value(result)
+
+      # The flag exists, but its record could not be read, so it reads as disabled.
+      {:error, "evaluation_failed"} ->
+        false
+
+      {:error, _error} ->
+        nil
     end
   end
 
@@ -296,8 +313,8 @@ defmodule PostHog.FeatureFlags.Evaluations do
   back-propagate to the parent.
   """
   @spec only_accessed(t()) :: t()
-  def only_accessed(%__MODULE__{flags: flags} = snapshot) do
-    clone_with(snapshot, Map.take(flags, accessed(snapshot)))
+  def only_accessed(%__MODULE__{} = snapshot) do
+    clone_with(snapshot, accessed(snapshot))
   end
 
   @doc """
@@ -308,8 +325,8 @@ defmodule PostHog.FeatureFlags.Evaluations do
   back-propagate to the parent.
   """
   @spec only(t(), [String.t()]) :: t()
-  def only(%__MODULE__{flags: flags} = snapshot, keys) when is_list(keys) do
-    clone_with(snapshot, Map.take(flags, keys))
+  def only(%__MODULE__{} = snapshot, keys) when is_list(keys) do
+    clone_with(snapshot, keys)
   end
 
   @doc """
@@ -359,8 +376,17 @@ defmodule PostHog.FeatureFlags.Evaluations do
 
   # Filtered snapshots scope capture enrichment; the original snapshot is the place to
   # inspect unresolved flags.
-  defp clone_with(%__MODULE__{} = snapshot, flags) do
-    %{snapshot | flags: flags, unresolved_flags: %{}, accessed: new_accessed(flags)}
+  # Records are taken by key because an unreadable flag has a record but no entry in `flags`.
+  defp clone_with(%__MODULE__{} = snapshot, keys) do
+    flags = Map.take(snapshot.flags, keys)
+
+    %{
+      snapshot
+      | flags: flags,
+        records: Map.take(snapshot.records, keys),
+        unresolved_flags: %{},
+        accessed: new_accessed(flags)
+    }
   end
 
   defp fetch_and_log(%__MODULE__{flags: flags} = snapshot, key) do
@@ -371,12 +397,21 @@ defmodule PostHog.FeatureFlags.Evaluations do
 
       :error ->
         error =
-          if Map.has_key?(snapshot.unresolved_flags, key),
-            do: "local_evaluation_inconclusive",
-            else: "flag_missing"
+          cond do
+            unreadable?(snapshot, key) -> "evaluation_failed"
+            Map.has_key?(snapshot.unresolved_flags, key) -> "local_evaluation_inconclusive"
+            true -> "flag_missing"
+          end
 
         log(snapshot, missing_result(snapshot, key), [error])
-        :error
+        {:error, error}
+    end
+  end
+
+  defp unreadable?(%__MODULE__{records: records}, key) do
+    case records do
+      %{^key => %FlagRecord{unreadable_field: field}} -> field != nil
+      _ -> false
     end
   end
 

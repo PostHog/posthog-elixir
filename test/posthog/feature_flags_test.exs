@@ -329,7 +329,7 @@ defmodule PostHog.FeatureFlagsTest do
       expect(API.Mock, :request, fn _client, method, url, opts ->
         assert method == :post
         assert url == "/flags"
-        assert opts[:params] == %{v: 2}
+        assert opts[:params] == %{v: 4}
 
         assert opts[:json] == %{
                  groups: %{},
@@ -814,7 +814,7 @@ defmodule PostHog.FeatureFlagsTest do
       expect(API.Mock, :request, fn _client, method, url, opts ->
         assert method == :post
         assert url == "/flags"
-        assert opts[:params] == %{v: 2}
+        assert opts[:params] == %{v: 4}
 
         assert opts[:json] == %{
                  groups: %{},
@@ -1396,7 +1396,7 @@ defmodule PostHog.FeatureFlagsTest do
       expect(API.Mock, :request, fn _client, method, url, opts ->
         assert method == :post
         assert url == "/flags"
-        assert opts[:params] == %{v: 2}
+        assert opts[:params] == %{v: 4}
 
         assert opts[:json] == %{
                  groups: %{},

@@ -25,6 +25,23 @@ defmodule PostHog.Registry do
     ArgumentError -> nil
   end
 
+  # Returns true the first time it is called for a key in an instance. Concurrent first
+  # calls can each return true.
+  def first_time?(supervisor_name, key) do
+    registry = registry_name(supervisor_name)
+
+    case Registry.meta(registry, {:first_time, key}) do
+      {:ok, _seen} ->
+        false
+
+      :error ->
+        Registry.put_meta(registry, {:first_time, key}, true)
+        true
+    end
+  rescue
+    ArgumentError -> false
+  end
+
   def disabled_config(supervisor_name) do
     %{
       supervisor_name: supervisor_name,

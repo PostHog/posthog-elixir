@@ -58,7 +58,7 @@ defmodule SdkComplianceAdapter.RouterTest do
     :ok
   end
 
-  test "evaluates scoped rich v2 flags and emits SDK called-event metadata" do
+  test "evaluates scoped v4 flags and emits SDK called-event metadata" do
     respond([rich_response()])
 
     assert post("/get_feature_flag", %{
@@ -72,7 +72,7 @@ defmodule SdkComplianceAdapter.RouterTest do
            }) == %{"success" => true, "value" => "control"}
 
     [request] = requests("/flags")
-    assert request.query == "v=2"
+    assert request.query == "v=4"
 
     assert request.body == %{
              "api_key" => "phc_test_key",
@@ -171,14 +171,22 @@ defmodule SdkComplianceAdapter.RouterTest do
     assert requests("/flags") == []
   end
 
+  test "reads a payload without a called event" do
+    respond([{200, %{"flags" => %{"layout" => %{"value" => %{"columns" => 2}}}}}])
+
+    assert post("/get_feature_flag_payload", %{key: "layout", distinct_id: "user"}) ==
+             %{"success" => true, "value" => %{"columns" => 2}}
+
+    assert requests("/batch") == []
+  end
+
   defp rich_response do
     {200,
      %{
        "flags" => %{
          "checkout" => %{
            "key" => "checkout",
-           "enabled" => true,
-           "variant" => "control",
+           "value" => "control",
            "metadata" => %{"id" => 42, "version" => 3, "has_experiment" => true}
          }
        },
