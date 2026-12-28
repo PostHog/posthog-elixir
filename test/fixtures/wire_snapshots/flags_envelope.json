@@ -38,5 +38,5 @@
     ]
   },
   "method": "POST",
-  "url": "https://snapshot.posthog.test/flags?v=2"
+  "url": "https://snapshot.posthog.test/flags?v=4"
 }

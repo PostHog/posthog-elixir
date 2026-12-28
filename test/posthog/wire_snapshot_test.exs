@@ -106,7 +106,7 @@ defmodule PostHog.WireSnapshotTest do
       flag_keys_to_evaluate: ["checkout-v2", "billing-copy"]
     }
 
-    assert {:ok, %Req.Response{status: 200}} = API.flags(wire_client(), body)
+    assert {:ok, %Req.Response{status: 200}} = API.flags(wire_client(), body, 4)
     assert_receive {:wire_request, _raw_json, envelope}
 
     assert canonicalize(envelope) == fixture!("flags_envelope.json")

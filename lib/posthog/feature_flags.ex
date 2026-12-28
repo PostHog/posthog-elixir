@@ -3,6 +3,10 @@ defmodule PostHog.FeatureFlags do
   Convenience functions to work with Feature Flags API
   """
 
+  require Logger
+
+  alias __MODULE__.FlagRecord
+
   @missing_probe_coordination_limit 1_000
   @known_absent_keys_limit 1_000
   @no_local_results %{results: %{}, reasons: %{}}
@@ -34,21 +38,58 @@ defmodule PostHog.FeatureFlags do
   """
   @spec flags(PostHog.supervisor_name(), map()) ::
           PostHog.API.Client.response() | {:error, PostHog.Error.t()}
-  def flags(name \\ PostHog, body) do
+  # Callers read the raw response, so it keeps the v=2 record shape.
+  def flags(name \\ PostHog, body), do: request_flags(name, body, 2)
+
+  # Requests typed records and returns the response with each flag in its legacy
+  # rendering, plus the typed records by flag key.
+  defp evaluate_remotely(name, body) do
+    case request_flags(name, body, 4) do
+      {:ok, %{body: %{"flags" => flags} = response_body} = response} when is_map(flags) ->
+        log_untyped_records(name, flags)
+        read = Map.new(flags, fn {key, data} -> {key, FlagRecord.read(data)} end)
+        legacy_flags = Map.new(read, fn {key, {_record, legacy}} -> {key, legacy} end)
+
+        records =
+          for {key, {%FlagRecord{} = record, _legacy}} <- read, into: %{}, do: {key, record}
+
+        {:ok, %{response | body: %{response_body | "flags" => legacy_flags}}, records}
+
+      {:ok, response} ->
+        {:ok, response, %{}}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  defp log_untyped_records(name, flags) do
+    untyped? =
+      Enum.any?(flags, fn {_key, data} -> is_map(data) and not FlagRecord.typed?(data) end)
+
+    if untyped? and PostHog.Registry.first_time?(name, :untyped_flags_response) do
+      Logger.debug(
+        "The PostHog /flags response has no typed flag values, so the server may not support /flags?v=4. Its flags are read as config version 1.",
+        posthog_skip_capture: true
+      )
+    end
+  end
+
+  defp request_flags(name, body, version) do
     config = PostHog.config(name)
 
     if Map.get(config, :enabled, true) do
       with {:ok, body} <- normalize_known_absent_keys(body) do
         body = body |> translate_disable_geoip() |> flags_request_defaults()
-        request_flags(config.api_client, body)
+        send_flags_request(config.api_client, body, version)
       end
     else
       empty_flags_response()
     end
   end
 
-  defp request_flags(api_client, body) do
-    case PostHog.API.flags(api_client, body) do
+  defp send_flags_request(api_client, body, version) do
+    case PostHog.API.flags(api_client, body, version) do
       {:ok, %{status: 200, body: %{"flags" => _}}} = resp ->
         resp
 
@@ -695,8 +736,9 @@ defmodule PostHog.FeatureFlags do
 
     started = probe_started(name, generation, negative_candidates)
 
-    case flags(name, remote_body) do
-      {:ok, %{body: %{"flags" => remote_flags} = response_body}} when is_map(remote_flags) ->
+    case evaluate_remotely(name, remote_body) do
+      {:ok, %{body: %{"flags" => remote_flags} = response_body}, records}
+      when is_map(remote_flags) ->
         scoped_remote_flags = maybe_scope_remote_results(remote_flags, requested_keys)
         {remote_results, malformed?} = build_remote_results(scoped_remote_flags, response_body)
 
@@ -712,20 +754,27 @@ defmodule PostHog.FeatureFlags do
         merged = Map.merge(remote_results, local.results)
         failed_keys = for {key, %{"failed" => true}} <- scoped_remote_flags, do: key
 
-        if malformed? and map_size(merged) == 0 do
+        records =
+          records |> Map.take(Map.keys(scoped_remote_flags)) |> Map.drop(Map.keys(local.results))
+
+        # An unreadable typed record fails only its own flag, not the evaluation.
+        unreadable? = Enum.any?(records, fn {_key, record} -> FlagRecord.unreadable?(record) end)
+
+        if malformed? and not unreadable? and map_size(merged) == 0 do
           remote_failure_result(name, distinct_id, local, body, invalid_flags_response())
         else
           # Preserve snapshot unresolved classification without serving failed values.
           metadata =
             Map.merge(response_body, %{
               groups: evaluation_groups(body),
+              records: records,
               unresolved_flags: Map.drop(local.reasons, Map.keys(merged) ++ failed_keys)
             })
 
           {:ok, __MODULE__.Evaluations.from_results(name, distinct_id, merged, metadata)}
         end
 
-      {:ok, _malformed_response} ->
+      {:ok, _malformed_response, _records} ->
         remote_failure_result(name, distinct_id, local, body, invalid_flags_response())
 
       {:error, _reason} = error ->
@@ -1324,11 +1373,11 @@ defmodule PostHog.FeatureFlags do
     if Map.get(body, :only_evaluate_locally, false) == true do
       {:ok, nil, %{}}
     else
-      case flags(name, Map.delete(body, :only_evaluate_locally)) do
-        {:ok, %{body: %{"flags" => %{^flag_name => flag_data}} = response_body}} ->
+      case evaluate_remotely(name, Map.delete(body, :only_evaluate_locally)) do
+        {:ok, %{body: %{"flags" => %{^flag_name => flag_data}} = response_body}, _records} ->
           single_remote_result(flag_name, flag_data, response_body)
 
-        {:ok, %{body: %{"flags" => _} = response_body}} ->
+        {:ok, %{body: %{"flags" => _} = response_body}, _records} ->
           {:ok, nil, response_body}
 
         {:error, _reason} = error ->

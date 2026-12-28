@@ -28,14 +28,16 @@ The adapter is a standalone Elixir application that:
 - `POST /capture` - Capture a single event
 - `POST /flush` - Wait for the configured sender timer (not a blocking SDK flush)
 - `POST /get_feature_flag` - Call `PostHog.FeatureFlags.evaluate_flags/2` and `Evaluations.get_flag/2`
+- `POST /get_feature_flag_payload` - Call `PostHog.FeatureFlags.evaluate_flags/2` and `Evaluations.get_flag_payload/2`
 - `GET /state` - Get internal state for test assertions
 - `POST /reset` - Reset SDK state
 
 ### Capabilities
 
-The adapter declares `capture_v0` and `encoding_gzip` capabilities, which gates
-the test suites the harness will run. The `feature_flags` suite has no
-capability requirement and runs unconditionally.
+The adapter declares the `capture_v0`, `encoding_gzip`, `flags_response_v4` and
+`feature_flag_payloads` capabilities, which gate the test suites the harness will
+run. The `feature_flags` suite has no capability requirement and runs
+unconditionally.
 
 ### Tested profile and limitations
 
@@ -52,13 +54,12 @@ No local definitions are configured, so each evaluation uses the remote SDK
 path for either value of `force_remote`. The SDK owns request construction,
 response parsing, retries, and `$feature_flag_called` events.
 
-Harness 1.34.0 selects 30 server V0 capture tests and 17 feature-flag tests.
+Harness 1.43.1 selects 30 server V0 capture tests, 17 feature-flag tests and 150
+tests of `/flags?v=4` records.
 The SDK sends empty `groups` / `group_properties` objects and
 `geoip_disable: false` when those flag request options are omitted.
-Harness 1.34.0 supplies rich v2 `flags` alongside legacy `featureFlags` in
-flag value, retry, and called-event fixtures. These assertions remain selected;
-the SDK still requires rich v2 responses for `/flags?v=2`. Adapter regression
-tests cover rich v2 values, retries, and SDK event metadata.
+Adapter regression tests cover v4 values and payloads, retries,
+and SDK event metadata.
 
 The existing `/flush` endpoint waits for the timer plus 500ms; the SDK has no
 public flush API, so this is not a guarantee of delivery or retry completion.
